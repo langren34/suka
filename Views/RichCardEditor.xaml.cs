@@ -1,0 +1,971 @@
+using System.IO;
+using System.Windows;
+using System.Windows.Input;
+using System.Windows.Controls;
+using System.Windows.Documents;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using ChatSnippet.Services;
+using Image = System.Windows.Controls.Image;
+using Color = System.Windows.Media.Color;
+using ColorConverter = System.Windows.Media.ColorConverter;
+using FontFamily = System.Windows.Media.FontFamily;
+
+namespace ChatSnippet.Views;
+
+public partial class RichCardEditor : Window
+{
+    public Card Result { get; private set; } = new();
+    private readonly CardStore _store;
+    private bool _syncingTypingState;
+    private bool? _typingBold;
+    private bool? _typingItalic;
+    private bool? _typingUnderline;
+    private bool? _typingStrike;
+    /// <summary>正在把待输入格式补写到新插入的文字上（避免自触发）</summary>
+    private bool _applyingPendingFormat;
+    /// <summary>这次插入的文字范围（TextPointer 会跟随内容移动，可延后写格式）</summary>
+    private readonly List<PendingTypingFormat> _pendingRanges = new();
+    /// <summary>待输入格式绑定的段落：光标移到别的段落（换行、点到别段）就作废</summary>
+    /// <summary>待输入格式绑定的段落：光标移到别的段落（换行、点到别段）就作废</summary>
+    private Paragraph? _formatParagraph;
+    /// <summary>输入法正在组字：此刻改文字属性会让 WPF 组字层校验失败并 FailFast，必须等上屏后再补格式</summary>
+    private bool _composing;
+    /// <summary>已有一次补写排在队列里</summary>
+    private bool _applyQueued;
+
+    /// <summary>一段新插入的文字 + 它在插入当时的格式意图，写格式时按这份快照走。</summary>
+    private sealed record PendingTypingFormat(TextRange Range, bool? Bold, bool? Italic, bool? Underline, bool? Strike);
+
+    private bool HasPendingTypingFormat => _typingBold.HasValue || _typingItalic.HasValue
+                                           || _typingUnderline.HasValue || _typingStrike.HasValue;
+
+    private void ClearPendingTypingFormat()
+    {
+        _typingBold = _typingItalic = _typingUnderline = _typingStrike = null;
+        _formatParagraph = null;
+    }
+
+    public RichCardEditor(CardStore store, Card? existing)
+    {
+        _store = store;
+        InitializeComponent();
+
+        if (existing != null)
+        {
+            Result = existing;
+            DeleteBtn.Visibility = Visibility.Visible;
+            TitleBox.Text = existing.Title;
+            Cat1Box.Text = existing.Cat1;
+            Cat2Box.Text = existing.Cat2;
+            Cat3Box.Text = existing.Cat3;
+            KwBox.Text = existing.KeywordsRaw;
+            FavBox.IsChecked = existing.Favorite;
+
+            var doc = RichTextConverter.Deserialize(existing.RichXaml)
+                      ?? BlocksToDocument(existing.Blocks);
+            EditorBox.Document = doc;
+        }
+        else
+        {
+            EditorBox.Document = new FlowDocument(new Paragraph(new Run("")));
+        }
+
+        EditorBox.Document.PagePadding = new Thickness(0);
+        InitCategoryCombos();
+        EditorBox.SelectionChanged += (_, _) =>
+        {
+            if (_syncingTypingState) return;
+            // 光标跑到别的段落：之前点的格式不再跟手（换行、点到别段、跳到别处编辑都算结束）
+            if (_formatParagraph != null && EditorBox.CaretPosition?.Paragraph != _formatParagraph)
+            {
+                ClearPendingTypingFormat();
+            }
+            UpdateToolbarState();
+        };
+        // 鼠标点到别处 / 方向键挪走光标：待输入格式失效
+        EditorBox.PreviewMouseDown += (_, _) => ClearPendingTypingFormat();
+        // 输入法组字期间绝不能改文字属性：WPF 的组字装饰层会对不上，直接 Environment.FailFast
+        // 整个进程闪退（事件日志：CompositionAdorner+AttributeRange.AddCompositionLines）。
+        // 所以组字开始就挂起，等组字上屏（commit）之后再把格式补到最终文字上。
+        TextCompositionManager.AddPreviewTextInputStartHandler(EditorBox, (_, _) => { _composing = true; });
+        TextCompositionManager.AddPreviewTextInputUpdateHandler(EditorBox, (_, _) => { _composing = true; });
+        TextCompositionManager.AddPreviewTextInputHandler(EditorBox, (_, _) =>
+        {
+            _composing = false;
+            QueueApplyTypingFormat();
+        });
+        EditorBox.LostKeyboardFocus += (_, _) => { _composing = false; ClearPendingTypingFormat(); };
+        // 不再自己插字：交给编辑器原生插入（输入法、粘贴、撤销都走同一条路），
+        // 再按 TextChanged 给出的变化区间补写格式，首字即生效。
+        EditorBox.TextChanged += OnEditorTextChanged;
+        // Ctrl+B / Ctrl+I / Ctrl+U 同样走自实现切换，绕开原生命令无法取消的问题
+        EditorBox.PreviewKeyDown += (_, e) =>
+        {
+            if (Keyboard.Modifiers != ModifierKeys.Control) return;
+            if (e.Key == Key.U) { e.Handled = true; ToggleDecoration(TextDecorationLocation.Underline); }
+            else if (e.Key == Key.B) { e.Handled = true; ToggleWeight(); }
+            else if (e.Key == Key.I) { e.Handled = true; ToggleStyle(); }
+        };
+        UpdateToolbarState();
+        EditorBox.Focus();
+    }
+
+    // ---------- 工具栏状态高亮：光标/选区处于哪种格式，对应图标变深紫底白字 ----------
+
+    private static void SetActive(Button b, bool on) => b.Tag = on ? "Active" : null;
+
+    private void UpdateToolbarState()
+    {
+        try
+        {
+            var sel = EditorBox.Selection;
+            var para = EditorBox.CaretPosition.Paragraph;
+
+            var collapsed = sel.IsEmpty;
+            var boldNow = sel.GetPropertyValue(TextElement.FontWeightProperty) is FontWeight fw && fw.ToOpenTypeWeight() >= 600;
+            var italicNow = sel.GetPropertyValue(TextElement.FontStyleProperty) is System.Windows.FontStyle fs && fs == FontStyles.Italic;
+            SetActive(BoldBtn, collapsed && _typingBold.HasValue ? _typingBold.Value : boldNow);
+            SetActive(ItalicBtn, collapsed && _typingItalic.HasValue ? _typingItalic.Value : italicNow);
+
+            var deco = sel.GetPropertyValue(Inline.TextDecorationsProperty) as TextDecorationCollection;
+            var underlineNow = deco != null && deco.Any(d => d.Location == TextDecorationLocation.Underline);
+            var strikeNow = deco != null && deco.Any(d => d.Location == TextDecorationLocation.Strikethrough);
+            SetActive(UnderlineBtn, collapsed && _typingUnderline.HasValue ? _typingUnderline.Value : underlineNow);
+            SetActive(StrikeBtn, collapsed && _typingStrike.HasValue ? _typingStrike.Value : strikeNow);
+
+            // 光标位于列表项内时，按列表标记类型高亮有序/无序
+            var list = (para?.Parent as ListItem)?.Parent as List;
+            SetActive(OlBtn, list?.MarkerStyle == TextMarkerStyle.Decimal);
+            SetActive(UlBtn, list != null && list.MarkerStyle != TextMarkerStyle.Decimal);
+
+            SetActive(QuoteBtn, para != null && para.BorderThickness.Left > 0);
+            SetActive(CodeBtn, sel.GetPropertyValue(TextElement.FontFamilyProperty) is FontFamily f
+                              && f.Source.Contains("Consolas"));
+
+            // 光标处于链接范围内
+            var caret = EditorBox.CaretPosition;
+            var inLink = para != null && para.Inlines.OfType<Hyperlink>().Any(h =>
+                caret.CompareTo(h.ContentStart) >= 0 && caret.CompareTo(h.ContentEnd) <= 0);
+            SetActive(LinkBtn, inLink);
+        }
+        catch { /* 状态刷新失败不影响编辑 */ }
+    }
+
+    // ---------- 三级分类联动：下拉选已有分类，也可直接输入新分类 ----------
+    private void InitCategoryCombos()
+    {
+        Cat1Box.ItemsSource = Cats(c => c.Cat1);
+        RefreshCat2Items();
+        RefreshCat3Items();
+        Cat1Box.SelectionChanged += (_, _) => { RefreshCat2Items(); RefreshCat3Items(); };
+        Cat2Box.SelectionChanged += (_, _) => RefreshCat3Items();
+        Cat1Box.DropDownOpened += (_, _) => Cat1Box.ItemsSource = Cats(c => c.Cat1);
+        Cat2Box.DropDownOpened += (_, _) => RefreshCat2Items();
+        Cat3Box.DropDownOpened += (_, _) => RefreshCat3Items();
+    }
+
+    private List<string> Cats(Func<Card, string> select, Func<Card, bool>? where = null)
+        => _store.Cards.Where(where ?? (_ => true)).Select(select)
+            .Where(s => !string.IsNullOrWhiteSpace(s)).Distinct().OrderBy(s => s).ToList();
+
+    private void RefreshCat2Items()
+    {
+        var c1 = Cat1Box.Text.Trim();
+        Cat2Box.ItemsSource = Cats(c => c.Cat2, c => c.Cat1 == c1);
+    }
+
+    private void RefreshCat3Items()
+    {
+        var c1 = Cat1Box.Text.Trim();
+        var c2 = Cat2Box.Text.Trim();
+        Cat3Box.ItemsSource = Cats(c => c.Cat3, c => c.Cat1 == c1 && c.Cat2 == c2);
+    }
+
+    /// <summary>旧 blocks 卡片转成 FlowDocument，打开即升级为富文本（顺带把回读正文里的 Markdown 字体记号还原成真实格式）</summary>
+    private static FlowDocument BlocksToDocument(IEnumerable<ContentBlock> blocks)
+    {
+        var doc = MarkdownDoc.Build(blocks, 480);
+        if (doc.Blocks.Count == 0) doc.Blocks.Add(new Paragraph(new Run("")));
+        return doc;
+    }
+
+    private static Image? LoadImage(string path)
+    {
+        try
+        {
+            if (!File.Exists(path)) return null;
+            var bmp = new BitmapImage();
+            bmp.BeginInit();
+            bmp.CacheOption = BitmapCacheOption.OnLoad;
+            bmp.UriSource = new Uri(path, UriKind.Absolute);
+            bmp.EndInit();
+            bmp.Freeze();
+            var img = new Image { Source = bmp, Stretch = Stretch.Uniform };
+            img.Width = Math.Min(480, bmp.Width);
+            return img;
+        }
+        catch { return null; }
+    }
+
+    // ---------- 工具栏 ----------
+
+    // ---------- 代码块：独立编辑框（参考飞书代码块） ----------
+
+    private static readonly string[] CodeLanguages =
+    {
+        "Plain Text", "C#", "PowerShell", "Python", "JavaScript", "TypeScript",
+        "Java", "Go", "SQL", "JSON", "XML / HTML", "Bash", "Markdown", "C / C++"
+    };
+
+    /// <summary>打开代码块编辑浮层；正文有选中文字时带进来继续编辑</summary>
+    private void InsertCode_Click(object sender, RoutedEventArgs e) => OpenCodeComposer();
+
+    internal void OpenCodeComposer()
+    {
+        var sel = EditorBox.Selection;
+        CodeBox.Text = sel.IsEmpty ? "" : sel.Text.TrimEnd('\r', '\n');
+        if (LangBox.Items.Count == 0) LangBox.ItemsSource = CodeLanguages;
+        if (LangBox.SelectedIndex < 0) LangBox.SelectedIndex = 0;
+        WrapToggle.IsChecked = false;
+        ApplyCodeWrap(false);
+        UpdateLineNumbers();
+        CodeOverlay.Visibility = Visibility.Visible;
+        CodeBox.Focus();
+        CodeBox.CaretIndex = CodeBox.Text.Length;
+        CodeBox.ScrollToEnd();
+        UpdateLineNumbers();
+    }
+
+    /// <summary>取消换行 = 关闭自动换行，长行改为横向滚动</summary>
+    private void ApplyCodeWrap(bool noWrap)
+    {
+        CodeBox.TextWrapping = noWrap ? TextWrapping.NoWrap : TextWrapping.Wrap;
+        CodeBox.HorizontalScrollBarVisibility = noWrap ? ScrollBarVisibility.Auto : ScrollBarVisibility.Disabled;
+        WrapToggle.Content = noWrap ? "↩ 自动换行" : "↩ 取消换行";
+    }
+
+    private void WrapToggle_Click(object sender, RoutedEventArgs e)
+    {
+        ApplyCodeWrap(WrapToggle.IsChecked == true);
+        CodeBox.Focus();
+    }
+
+    private void CopyCode_Click(object sender, RoutedEventArgs e)
+    {
+        var text = CodeBox.Text ?? "";
+        if (string.IsNullOrEmpty(text)) return;
+        try
+        {
+            Clipboard.SetText(text);
+            CopyCodeBtn.Content = "✓ 已复制";
+            var timer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(1.2) };
+            timer.Tick += (_, _) =>
+            {
+                timer.Stop();
+                CopyCodeBtn.Content = "⧉ 复制";
+            };
+            timer.Start();
+        }
+        catch (Exception ex)
+        {
+            System.Windows.MessageBox.Show(this, "复制失败：" + ex.Message, "提示",
+                MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+        CodeBox.Focus();
+    }
+
+    private void CodeBox_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (LineNumbers == null) return;
+        UpdateLineNumbers();
+    }
+
+    private void CodeBox_ScrollChanged(object sender, ScrollChangedEventArgs e)
+    {
+        if (LineNumbers == null) return;
+        try { LineNumbers.ScrollToVerticalOffset(e.VerticalOffset); } catch { /* 行号滚动失败不影响输入 */ }
+    }
+
+    /// <summary>行号随内容与空行数量刷新</summary>
+    private void UpdateLineNumbers()
+    {
+        var text = CodeBox.Text ?? "";
+        var count = 1;
+        foreach (var ch in text)
+            if (ch == '\n') count++;
+        LineNumbers.Text = string.Join("\n", Enumerable.Range(1, Math.Max(1, count)));
+    }
+
+    private void CodeOverlay_PreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Escape) { CloseCodeComposer(); e.Handled = true; }
+        else if (e.Key == Key.Enter && Keyboard.Modifiers == ModifierKeys.Control)
+        {
+            InsertCodeFromComposer();
+            e.Handled = true;
+        }
+    }
+
+    private void CodeInsert_Click(object sender, RoutedEventArgs e) => InsertCodeFromComposer();
+
+    private void CodeCancel_Click(object sender, RoutedEventArgs e) => CloseCodeComposer();
+
+    private void InsertCodeFromComposer()
+    {
+        var code = CodeBox.Text ?? "";
+        if (string.IsNullOrWhiteSpace(code))
+        {
+            CodeBox.Focus();
+            return;
+        }
+        var language = LangBox.SelectedItem as string ?? "Plain Text";
+        CloseCodeComposer();
+        InsertCodeBlockCore(code, language);
+        EditorBox.Focus();
+    }
+
+    internal void CloseCodeComposer()
+    {
+        CodeOverlay.Visibility = Visibility.Collapsed;
+        EditorBox.Focus();
+    }
+
+    /// <summary>
+    /// 代码写入正文：非 Plain Text 时先加一行语言标签，再插入灰底等宽代码块（内部用 LineBreak 换行），
+    /// 块后补一个空段落方便继续输入。
+    /// </summary>
+    internal Paragraph InsertCodeBlockCore(string code, string language = "Plain Text")
+    {
+        var normalized = (code ?? "").Replace("\r\n", "\n").Replace('\r', '\n').TrimEnd('\n');
+        var codeBackground = new SolidColorBrush((Color)ColorConverter.ConvertFromString("#F7F8FA"));
+        var codePara = new Paragraph
+        {
+            FontFamily = new FontFamily("Consolas"),
+            FontSize = 12.5,
+            Background = codeBackground,
+            BorderBrush = new SolidColorBrush((Color)ColorConverter.ConvertFromString("#E3E4EA")),
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(10, 8, 10, 8),
+            Margin = new Thickness(0, 2, 0, 6),
+            TextAlignment = TextAlignment.Left
+        };
+        var lines = normalized.Split('\n');
+        for (var i = 0; i < lines.Length; i++)
+        {
+            if (i > 0) codePara.Inlines.Add(new LineBreak());
+            // Run 也带底色：RTF / HTML 剪贴板里同样呈现灰底代码块
+            codePara.Inlines.Add(new Run(lines[i]) { Background = codeBackground });
+        }
+
+        var blocks = new List<Block>();
+        if (!string.IsNullOrEmpty(language) && language != "Plain Text")
+        {
+            blocks.Add(new Paragraph(new Run(language))
+            {
+                FontFamily = new FontFamily("Microsoft YaHei UI"),
+                FontSize = 10,
+                Foreground = new SolidColorBrush((Color)ColorConverter.ConvertFromString("#8A8F9C")),
+                Margin = new Thickness(0, 4, 0, 0)
+            });
+        }
+        blocks.Add(codePara);
+        InsertBlocksAtCaret(blocks);
+        return codePara;
+    }
+
+    /// <summary>在光标处插入块级内容：光标所在段落为空时用它替换，插入后补一个空段落并落光标</summary>
+    private void InsertBlocksAtCaret(IReadOnlyList<Block> blocks)
+    {
+        if (blocks.Count == 0) return;
+        var sel = EditorBox.Selection;
+        if (!sel.IsEmpty) sel.Text = "";
+
+        var caret = EditorBox.CaretPosition;
+        var para = caret.Paragraph;
+        BlockCollection? target = para?.Parent switch
+        {
+            FlowDocument d => d.Blocks,
+            Section s => s.Blocks,
+            ListItem li => li.Blocks,
+            TableCell tc => tc.Blocks,
+            _ => null
+        };
+
+        var tail = new Paragraph(new Run(""));
+        if (para == null || target == null)
+        {
+            foreach (var b in blocks) EditorBox.Document.Blocks.Add(b);
+            EditorBox.Document.Blocks.Add(tail);
+        }
+        else
+        {
+            var paraText = new TextRange(para.ContentStart, para.ContentEnd).Text.Trim('\r', '\n', ' ', '\u00A0');
+            var hasObject = para.Inlines.OfType<InlineUIContainer>().Any();
+            if (string.IsNullOrEmpty(paraText) && !hasObject)
+            {
+                foreach (var b in blocks) target.InsertBefore(para, b);
+                target.Remove(para);
+            }
+            else
+            {
+                Block anchor = para;
+                foreach (var b in blocks)
+                {
+                    target.InsertAfter(anchor, b);
+                    anchor = b;
+                }
+            }
+            target.InsertAfter(blocks[^1], tail);
+        }
+
+        var end = tail.ContentStart;
+        EditorBox.CaretPosition = end;
+        EditorBox.Selection.Select(end, end);
+        UpdateToolbarState();
+    }
+
+    private void InsertImage_Click(object sender, RoutedEventArgs e)
+    {
+        var ofd = new Microsoft.Win32.OpenFileDialog
+        {
+            Title = "选择图片",
+            Filter = "图片|*.png;*.jpg;*.jpeg;*.bmp;*.gif|全部文件|*.*",
+            Multiselect = false
+        };
+        if (ofd.ShowDialog(this) != true) return;
+
+        var img = LoadImage(ofd.FileName);
+        if (img == null)
+        {
+            System.Windows.MessageBox.Show(this, "图片加载失败", "提示",
+                MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+
+        // 在光标处插入行内图片，可位于段落中间
+        var container = new InlineUIContainer(img, EditorBox.CaretPosition);
+        EditorBox.CaretPosition = container.ElementEnd;
+        EditorBox.Focus();
+    }
+
+    private void InsertLink_Click(object sender, RoutedEventArgs e)
+    {
+        // 弹窗输入显示名 + 链接地址；有选中文字时带进显示文字，便于直接给选中内容加链接
+        var selected = EditorBox.Selection.IsEmpty ? "" : EditorBox.Selection.Text.TrimEnd('\r', '\n');
+        var input = LinkDialog.Show(this, selected);
+        if (input == null) return;
+        var (text, url) = input.Value;
+        if (string.IsNullOrWhiteSpace(url)) return;
+        if (string.IsNullOrWhiteSpace(text)) text = url;
+        if (!url.Contains("://")) url = "https://" + url;
+
+        try
+        {
+            InsertLinkCore(text, url);
+        }
+        catch (Exception ex)
+        {
+            System.Windows.MessageBox.Show(this, "插入链接失败：" + ex.Message, "提示",
+                MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+        EditorBox.Focus();
+    }
+
+    /// <summary>
+    /// 链接插入核心：与段落无关的定位方式。
+    /// 同一段落内选中文字且显示文字与选区一致时，直接给选区套链接；
+    /// 其余情况（光标在段落中间/行尾/行首、跨段落选区）清空选区后在光标处切分 Run 插入链接元素。
+    /// </summary>
+    internal Hyperlink InsertLinkCore(string text, string url)
+    {
+        var uri = new Uri(url, UriKind.Absolute);
+        var sel = EditorBox.Selection;
+        var selText = sel.IsEmpty ? "" : sel.Text.TrimEnd('\r', '\n');
+        var sameParagraph = !sel.IsEmpty && sel.Start.Paragraph != null && sel.Start.Paragraph == sel.End.Paragraph;
+
+        // 1) 选中文字即链接文字：直接套链接，保留原有文字与格式
+        if (sameParagraph && string.Equals(selText, text, StringComparison.Ordinal))
+        {
+            var overSelection = new Hyperlink(sel.Start, sel.End);
+            StyleLink(overSelection, uri);
+            var after = overSelection.ElementEnd;
+            EditorBox.Selection.Select(after, after);
+            UpdateToolbarState();
+            return overSelection;
+        }
+
+        // 2) 其余情况：清空选区（含跨段落选区），在光标处插入独立的链接元素
+        if (!sel.IsEmpty) sel.Text = "";
+        var link = CreateLink(text, uri);
+        InsertInlineAtCaret(link);
+        UpdateToolbarState();
+        return link;
+    }
+
+    private static void StyleLink(Hyperlink link, Uri uri)
+    {
+        link.NavigateUri = uri;
+        link.Foreground = new SolidColorBrush((Color)ColorConverter.ConvertFromString("#0563C1"));
+        link.TextDecorations = TextDecorations.Underline;
+        link.ToolTip = uri.AbsoluteUri;
+    }
+
+    private static Hyperlink CreateLink(string text, Uri uri)
+    {
+        var link = new Hyperlink(new Run(text));
+        StyleLink(link, uri);
+        return link;
+    }
+
+    /// <summary>
+    /// 在光标处插入内联元素：把光标所在 Run 按光标位置一分为二，
+    /// 不依赖 GetPositionAtOffset 反推起点，因此不会出现「start/end 不在同一 Paragraph」。
+    /// </summary>
+    private void InsertInlineAtCaret(Inline inline)
+    {
+        var caret = EditorBox.CaretPosition;
+        var para = caret.Paragraph;
+        if (para == null)
+        {
+            para = new Paragraph();
+            EditorBox.Document.Blocks.Add(para);
+            para.Inlines.Add(inline);
+            MoveCaretAfter(inline);
+            return;
+        }
+
+        var run = caret.Parent as Run
+                  ?? caret.GetAdjacentElement(LogicalDirection.Backward) as Run
+                  ?? caret.GetAdjacentElement(LogicalDirection.Forward) as Run;
+
+        // 光标落在空段落 / 图片等对象旁：直接追加到段末
+        if (run == null)
+        {
+            para.Inlines.Add(inline);
+            MoveCaretAfter(inline);
+            return;
+        }
+
+        // 向上找到直接挂在段落上的顶层内联（Run 可能被 Span / Hyperlink 包着）
+        Inline top = run;
+        while (top.Parent is Span parentSpan) top = parentSpan;
+
+        if (top.Parent is not Paragraph owner)
+        {
+            para.Inlines.Add(inline);
+            MoveCaretAfter(inline);
+            return;
+        }
+
+        var inlines = owner.Inlines;
+        if (top is Run topRun && ReferenceEquals(top, run))
+        {
+            var offset = topRun.ContentStart.GetOffsetToPosition(caret);
+            if (offset >= 0 && offset <= topRun.Text.Length)
+            {
+                var before = topRun.Text[..offset];
+                var after = topRun.Text[offset..];
+
+                if (before.Length > 0)
+                {
+                    var beforeRun = CloneRunFormat(topRun);
+                    beforeRun.Text = before;
+                    inlines.InsertBefore(topRun, beforeRun);
+                }
+                if (after.Length > 0)
+                {
+                    var afterRun = CloneRunFormat(topRun);
+                    afterRun.Text = after;
+                    inlines.InsertAfter(topRun, afterRun);
+                }
+                inlines.InsertAfter(topRun, inline);
+                inlines.Remove(topRun);
+                MoveCaretAfter(inline);
+                return;
+            }
+        }
+
+        // 嵌套结构（链接套链接等）：按光标与顶层元素的相对位置放在它前/后
+        if (caret.CompareTo(top.ContentStart) <= 0) inlines.InsertBefore(top, inline);
+        else inlines.InsertAfter(top, inline);
+        MoveCaretAfter(inline);
+    }
+
+    private static Run CloneRunFormat(Run source) => new()
+    {
+        FontFamily = source.FontFamily,
+        FontSize = source.FontSize,
+        FontWeight = source.FontWeight,
+        FontStyle = source.FontStyle,
+        FontStretch = source.FontStretch,
+        Foreground = source.Foreground,
+        Background = source.Background,
+        TextDecorations = source.TextDecorations
+    };
+
+    private void MoveCaretAfter(Inline inline)
+    {
+        var pos = inline.ElementEnd;
+        EditorBox.CaretPosition = pos;
+        EditorBox.Selection.Select(pos, pos);
+    }
+
+    private TextDecorationCollection EffectiveTypingDecorations(TextDecorationCollection? current)
+        => EffectiveDecorations(current, _typingUnderline, _typingStrike);
+
+    // 写格式时用的是「这段文字当时的格式意图」快照，不是当前工具栏状态，
+    // 否则延后补写会把先前的文字按后来的开关改掉。
+    private static TextDecorationCollection EffectiveDecorations(TextDecorationCollection? current, bool? underline, bool? strike)
+    {
+        var next = new TextDecorationCollection();
+        if (current != null)
+        {
+            foreach (var d in current)
+            {
+                if (d.Location == TextDecorationLocation.Underline && underline.HasValue) continue;
+                if (d.Location == TextDecorationLocation.Strikethrough && strike.HasValue) continue;
+                next.Add(d);
+            }
+        }
+        if (underline == true) next.Add(new TextDecoration { Location = TextDecorationLocation.Underline });
+        if (strike == true) next.Add(new TextDecoration { Location = TextDecorationLocation.Strikethrough });
+        return next;
+    }
+
+    /// <summary>
+    /// 打字后补写待输入格式：文字由编辑器原生插入（顺序、输入法、粘贴、撤销都不受干扰），
+    /// 再按 TextChanged 给出的变化区间精确写入格式，第一个字符就带上。
+    /// </summary>
+    private void OnEditorTextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (_applyingPendingFormat || !HasPendingTypingFormat) return;
+        var doc = EditorBox.Document;
+        foreach (var change in e.Changes)
+        {
+            if (change.AddedLength <= 0) continue;
+            // 优先用光标反推：原生插入后光标就在新文字后面，往前退 AddedLength 就是这次插入的区间。
+            // TextChange.Offset 的基准（整篇文档 / 段落）在不同结构下不一致，只能当兜底。
+            TextPointer? start = null;
+            TextPointer? end = null;
+            var caret = EditorBox.CaretPosition;
+            if (caret != null)
+            {
+                var s = caret.GetPositionAtOffset(-change.AddedLength, LogicalDirection.Backward);
+                if (s != null && s.CompareTo(caret) < 0 && new TextRange(s, caret).Text.Length == change.AddedLength)
+                {
+                    start = s;
+                    end = caret;
+                }
+            }
+            if (start == null || end == null)
+            {
+                // 兜底只用于「光标所在段落内的变化」（输入法组字会反复替换同一段文字）。
+                // 整段插入、代码块插入这类结构变化不在光标处，按打字处理会把格式写到没参与编辑的文字上。
+                var caretPara = EditorBox.CaretPosition?.Paragraph;
+                var basePos = caretPara?.ContentStart ?? doc.ContentStart;
+                var s2 = basePos.GetPositionAtOffset(change.Offset, LogicalDirection.Forward);
+                var e2 = basePos.GetPositionAtOffset(change.Offset + change.AddedLength, LogicalDirection.Backward);
+                if (s2 != null && e2 != null && s2.CompareTo(e2) < 0
+                    && new TextRange(s2, e2).Start.Paragraph == caretPara)
+                {
+                    start = s2;
+                    end = e2;
+                }
+                else
+                {
+                    // 兜底 2：相对整篇文档，同样要求落在光标所在段落
+                    var s3 = doc.ContentStart.GetPositionAtOffset(change.Offset, LogicalDirection.Forward);
+                    var e3 = doc.ContentStart.GetPositionAtOffset(change.Offset + change.AddedLength, LogicalDirection.Backward);
+                    if (s3 == null || e3 == null || s3.CompareTo(e3) >= 0 || new TextRange(s3, e3).Start.Paragraph != caretPara) continue;
+                    start = s3;
+                    end = e3;
+                }
+            }
+            if (Environment.GetEnvironmentVariable("CHATSNIPPET_FMT_DEBUG") == "1")
+            {
+                var dbg = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "ChatSnippet", "fmt_debug.txt");
+                System.IO.File.AppendAllText(dbg, $"[change] offset={change.Offset} added={change.AddedLength} caretChar={EditorBox.CaretPosition?.GetOffsetToPosition(doc.ContentStart)} 选区文本=「{new TextRange(start, end).Text}」\n");
+            }
+            _pendingRanges.Add(new PendingTypingFormat(new TextRange(start, end), _typingBold, _typingItalic, _typingUnderline, _typingStrike));
+        }
+        if (_pendingRanges.Count == 0) return;
+        QueueApplyTypingFormat();
+    }
+
+    /// <summary>排一次补写（Normal 优先级，早于渲染）。输入法组字期间只挂起，等上屏事件再排。</summary>
+    private void QueueApplyTypingFormat()
+    {
+        if (_applyQueued || _composing || !HasPendingTypingFormat) return;
+        _applyQueued = true;
+        Dispatcher.BeginInvoke(new Action(() =>
+        {
+            _applyQueued = false;
+            if (_composing) return; // 组字还没上屏，等上屏事件再来
+            var items = _pendingRanges.ToList();
+            _pendingRanges.Clear();
+            ApplyFormatToRanges(items);
+        }), System.Windows.Threading.DispatcherPriority.Normal);
+    }
+
+    private void ApplyFormatToRanges(List<PendingTypingFormat> items)
+    {
+        if (_applyingPendingFormat) return;
+        _applyingPendingFormat = true;
+        try
+        {
+            foreach (var item in items)
+            {
+                // 按段落拆开再写：跨段落区间的末尾是段落符，不是 Inline，写 Inline 属性会抛异常。
+                foreach (var range in SplitByParagraph(item.Range))
+                {
+                    try { ApplyOneRange(range, item); }
+                    catch (Exception ex) { App.Log($"格式补写失败: {ex.Message}"); }
+                }
+            }
+            UpdateToolbarState();
+        }
+        finally { _applyingPendingFormat = false; }
+    }
+
+    private static void ApplyOneRange(TextRange range, PendingTypingFormat item)
+    {
+        if (range.IsEmpty || string.IsNullOrEmpty(range.Text)) return;
+        if (item.Bold.HasValue)
+            range.ApplyPropertyValue(TextElement.FontWeightProperty, item.Bold.Value ? FontWeights.Bold : FontWeights.Normal);
+        if (item.Italic.HasValue)
+            range.ApplyPropertyValue(TextElement.FontStyleProperty, item.Italic.Value ? FontStyles.Italic : FontStyles.Normal);
+        if (item.Underline.HasValue || item.Strike.HasValue)
+        {
+            var decorations = EffectiveDecorations(
+                range.GetPropertyValue(Inline.TextDecorationsProperty) as TextDecorationCollection,
+                item.Underline, item.Strike);
+            range.ApplyPropertyValue(Inline.TextDecorationsProperty, decorations.Count > 0 ? decorations : null);
+        }
+    }
+
+    /// <summary>把可能跨段落的区间按段落切开，段落符（\r\n）本身不属于任何 Inline，必须排除。</summary>
+    private static IEnumerable<TextRange> SplitByParagraph(TextRange range)
+    {
+        var pos = range.Start;
+        var end = range.End;
+        var guard = 0;
+        while (pos != null && pos.CompareTo(end) < 0 && guard++ < 500)
+        {
+            var paraEnd = pos.Paragraph?.ContentEnd;
+            var segEnd = paraEnd != null && paraEnd.CompareTo(end) < 0 ? paraEnd : end;
+            if (segEnd.CompareTo(pos) > 0) yield return new TextRange(pos, segEnd);
+            if (segEnd.CompareTo(end) >= 0) break;
+            var next = segEnd.GetNextInsertionPosition(LogicalDirection.Forward);
+            if (next == null || next.CompareTo(segEnd) <= 0) break;
+            pos = next;
+        }
+    }
+
+    /// <summary>
+    /// 下划线/删除线统一切换：不依赖 WPF 原生 ToggleUnderline（混合选区下无法取消的已知问题）。
+    /// 保留另一种装饰（下划线和删除线可共存），全部移除时写 null 彻底清除。
+    /// </summary>
+    private void ToggleDecoration(TextDecorationLocation location)
+    {
+        _syncingTypingState = true;
+        try
+        {
+            EditorBox.Focus();
+            var sel = EditorBox.Selection;
+            var collapsed = sel.IsEmpty;
+            var current = sel.GetPropertyValue(Inline.TextDecorationsProperty) as TextDecorationCollection;
+            var effective = EffectiveTypingDecorations(current);
+            var has = effective.Any(d => d.Location == location);
+            var enable = !has;
+
+            TextDecorationCollection next;
+            if (collapsed)
+            {
+                if (location == TextDecorationLocation.Underline) _typingUnderline = enable;
+                else _typingStrike = enable;
+                _formatParagraph = EditorBox.CaretPosition?.Paragraph;
+                next = EffectiveTypingDecorations(effective);
+            }
+            else
+            {
+                ClearPendingTypingFormat();
+                next = new TextDecorationCollection();
+                foreach (var d in effective.Where(d => d.Location != location)) next.Add(d);
+                if (enable) next.Add(new TextDecoration { Location = location });
+            }
+            sel.ApplyPropertyValue(Inline.TextDecorationsProperty, next.Count > 0 ? next : null);
+            UpdateToolbarState();
+        }
+        finally { _syncingTypingState = false; }
+    }
+
+    /// <summary>
+    /// 加粗切换：有选区时直接写选区属性（原生 ToggleBold 在跨 Inline / 混合格式选区上无法取消）。
+    /// 空选区时写插入点属性 = 切换后续输入的格式，立即生效，不再依赖原生输入态命令。
+    /// 混合选区第一次统一加粗、第二次全部取消。
+    /// </summary>
+    private void Bold_Click(object sender, RoutedEventArgs e) => ToggleWeight();
+
+    private void ToggleWeight()
+    {
+        _syncingTypingState = true;
+        try
+        {
+            EditorBox.Focus();
+            var sel = EditorBox.Selection;
+            var collapsed = sel.IsEmpty;
+            var cur = sel.GetPropertyValue(TextElement.FontWeightProperty);
+            var currentBold = cur is FontWeight fw && fw.ToOpenTypeWeight() >= 600;
+            var isBold = collapsed && _typingBold.HasValue ? _typingBold.Value : currentBold;
+            var enable = !isBold;
+            if (collapsed) { _typingBold = enable; _formatParagraph = EditorBox.CaretPosition?.Paragraph; }
+            else ClearPendingTypingFormat();
+            sel.ApplyPropertyValue(TextElement.FontWeightProperty, enable ? FontWeights.Bold : FontWeights.Normal);
+            UpdateToolbarState();
+        }
+        finally { _syncingTypingState = false; }
+    }
+
+    /// <summary>斜体切换：同加粗，空选区切换输入格式，有选区直接切换选区</summary>
+    private void Italic_Click(object sender, RoutedEventArgs e) => ToggleStyle();
+
+    private void ToggleStyle()
+    {
+        _syncingTypingState = true;
+        try
+        {
+            EditorBox.Focus();
+            var sel = EditorBox.Selection;
+            var collapsed = sel.IsEmpty;
+            var cur = sel.GetPropertyValue(TextElement.FontStyleProperty);
+            var currentItalic = cur is System.Windows.FontStyle fs && fs == FontStyles.Italic;
+            var isItalic = collapsed && _typingItalic.HasValue ? _typingItalic.Value : currentItalic;
+            var enable = !isItalic;
+            if (collapsed) { _typingItalic = enable; _formatParagraph = EditorBox.CaretPosition?.Paragraph; }
+            else ClearPendingTypingFormat();
+            sel.ApplyPropertyValue(TextElement.FontStyleProperty, enable ? FontStyles.Italic : FontStyles.Normal);
+            UpdateToolbarState();
+        }
+        finally { _syncingTypingState = false; }
+    }
+
+    private void Underline_Click(object sender, RoutedEventArgs e) => ToggleDecoration(TextDecorationLocation.Underline);
+
+    private void Strike_Click(object sender, RoutedEventArgs e) => ToggleDecoration(TextDecorationLocation.Strikethrough);
+
+    /// <summary>引用：当前/选中段落在「左侧竖线 + 浅紫底」引用样式与普通段落间切换</summary>
+    private void Quote_Click(object sender, RoutedEventArgs e)
+    {
+        var sel = EditorBox.Selection;
+        var first = sel.Start.Paragraph ?? EditorBox.CaretPosition.Paragraph;
+        if (first == null) return;
+        var last = sel.End.Paragraph ?? first;
+        var quoted = first.BorderThickness.Left > 0;
+        var brush = new SolidColorBrush((Color)ColorConverter.ConvertFromString("#B9B3E8"));
+        var bg = new SolidColorBrush((Color)ColorConverter.ConvertFromString("#F5F4FB"));
+        var p = first;
+        while (p != null)
+        {
+            if (quoted)
+            {
+                p.BorderThickness = new Thickness(0);
+                p.BorderBrush = null;
+                p.Background = null;
+                p.Padding = new Thickness(0);
+            }
+            else
+            {
+                p.BorderThickness = new Thickness(3, 0, 0, 0);
+                p.BorderBrush = brush;
+                p.Background = bg;
+                p.Padding = new Thickness(8, 4, 8, 4);
+            }
+            if (p == last) break;
+            p = p.NextBlock as Paragraph;
+        }
+        EditorBox.Focus();
+    }
+
+    // ---------- 保存 ----------
+
+    private void Save_Click(object sender, RoutedEventArgs e)
+    {
+        if (!SaveCard()) return;
+        Close();
+    }
+
+    /// <summary>把界面上填的内容写进卡片并落库；返回是否成功（标题空则失败）</summary>
+    private bool SaveCard()
+    {
+        var title = TitleBox.Text.Trim();
+        if (string.IsNullOrEmpty(title))
+        {
+            System.Windows.MessageBox.Show(this, "请填写标题", "提示",
+                MessageBoxButton.OK, MessageBoxImage.Information);
+            return false;
+        }
+
+        Result.Title = title;
+        Result.Cat1 = Cat1Box.Text.Trim();
+        Result.Cat2 = Cat2Box.Text.Trim();
+        Result.Cat3 = Cat3Box.Text.Trim();
+        Result.KeywordsRaw = KwBox.Text.Trim();
+        Result.Favorite = FavBox.IsChecked == true;
+        Result.UpdatedAt = DateTime.Now;
+
+        Result.RichXaml = RichTextConverter.Serialize(EditorBox.Document);
+        Result.PlainText = RichTextConverter.ToPlainText(EditorBox.Document);
+        Result.Blocks = new(); // 富文本正文为准，清空旧块避免双份内容
+
+        if (!CardSignature.Apply(this, Result)) return false;
+        _store.Save(Result);
+        _store.Reload();
+        return true;
+    }
+
+    /// <summary>上传：先保存当前编辑内容，再把这单张卡提交到飞书待校验表</summary>
+    private async void Upload_Click(object sender, RoutedEventArgs e)
+    {
+        if (!SaveCard()) return;
+        UploadBtn.IsEnabled = false;
+        var old = UploadBtn.Content;
+        UploadBtn.Content = "上传中";
+        try
+        {
+            await CardUpload.UploadAsync(this, _store, Result);
+        }
+        finally
+        {
+            UploadBtn.Content = old;
+            UploadBtn.IsEnabled = true;
+        }
+    }
+
+    private void Delete_Click(object sender, RoutedEventArgs e)
+    {
+        if (Result.Id == 0) return;
+        if (System.Windows.MessageBox.Show(this, $"确定删除卡片「{Result.Title}」？", "确认",
+                MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
+        _store.Delete(Result.Id);
+        _store.Reload();
+        Close();
+    }
+
+    private void Cancel_Click(object sender, RoutedEventArgs e) => Close();
+
+    // ---------- 自测钩子（仅 --e2e-newcard 使用，模拟用户填标题正文后点保存） ----------
+
+    internal Card? TestFillAndSave(string title, string body, string cat1)
+    {
+        TitleBox.Text = title;
+        Cat1Box.Text = cat1;
+        EditorBox.Document.Blocks.Clear();
+        EditorBox.Document.Blocks.Add(new Paragraph(new Run(body)));
+        var prev = CardSignature.Suppress;
+        CardSignature.Suppress = true; // 自测路径没有人可签名
+        try { Save_Click(this, new RoutedEventArgs()); }
+        finally { CardSignature.Suppress = prev; }
+        return Result;
+    }
+}
