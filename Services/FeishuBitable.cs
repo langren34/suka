@@ -560,7 +560,7 @@ public static class FeishuBitable
 
         var pendingTable = settings.FeishuBitablePendingTableId.Trim();
         var addedPending = new List<string>();
-        if (pendingTable.Length > 0)
+        if (!settings.FeishuSingleTable && pendingTable.Length > 0)
         {
             var (pdoc, perror) = await CallAsync(HttpMethod.Post, $"{Api}{app}/tables/{pendingTable}/records/search", token,
                 "{\"page_size\":1}");
@@ -582,7 +582,7 @@ public static class FeishuBitable
         var (_, oNote, oErr) = await AlignStateOptionsAsync(settings, token, table, OfficialStates);
         if (oNote.Length > 0) alignNotes.Add("正式表" + oNote);
         else if (oErr.Length > 0) alignNotes.Add("正式表" + oErr);
-        if (pendingTable.Length > 0)
+        if (!settings.FeishuSingleTable && pendingTable.Length > 0)
         {
             var (_, pNote, pErr) = await AlignStateOptionsAsync(settings, token, pendingTable, PendingStates);
             if (pNote.Length > 0) alignNotes.Add("待校验表" + pNote);
@@ -1009,16 +1009,20 @@ public static class FeishuBitable
     }
 
     /// <summary>
-    /// 单卡上传（卡片编辑器里的「上传」按钮）：把这张卡提交到待校验表等人审。
-    /// 未提交过 → 新建一条；提交过 → 覆盖那条并重置为「待校验」。
-    /// 已进正式表的卡：改动作为「待更新」再交一条到待校验表，人工核对后替换正式表同卡片码那条；正式表始终只读。
+    /// 单卡上传（卡片编辑器里的「上传」按钮）。
+    /// 两表模式：提交到待校验表等人审；未提交过 → 新建一条，提交过 → 覆盖那条并重置为「待校验」；
+    /// 已进正式表的卡，改动作为「待更新」再交一条，人工核对后替换正式表同卡片码那条。
+    /// 单表模式：直接写正式表——新卡建一行，已有卡覆盖同一行，状态一律「正常」。
     /// </summary>
     public static async Task<(bool Ok, string Message)> UploadCardAsync(AppSettings settings, CardStore store, Card card)
     {
         if (card.Id == 0) return (false, "先把卡片保存一次，再上传。");
 
+        var single = settings.FeishuSingleTable;
+        var formalTable = settings.FeishuBitableTableId.Trim();
         var pendingTable = settings.FeishuBitablePendingTableId.Trim();
-        if (pendingTable.Length == 0) return (false, "还没有填待校验表 table_id（设置 → 连接器 → 多维表格同步）。");
+        if (formalTable.Length == 0) return (false, "还没有填正式表 table_id（设置 → 连接器 → 多维表格同步）。");
+        if (!single && pendingTable.Length == 0) return (false, "还没有填待校验表 table_id（设置 → 连接器 → 多维表格同步）。");
 
         var (token, err) = await EnsureTokenAsync(settings);
         if (token.Length == 0) return (false, err);
@@ -1026,6 +1030,9 @@ public static class FeishuBitable
         if (string.IsNullOrWhiteSpace(card.Uid)) { card.Uid = CardCode.New(); store.Save(card); }
         var app = settings.FeishuBitableAppToken.Trim();
         var inPublished = card.SourceId.StartsWith("rec", StringComparison.Ordinal);
+
+        if (single) return await UploadIntoFormalAsync(app, token, formalTable, store, card, inPublished);
+
 
         // 已经在正式表里的卡片：改动一律再交一条「待更新」到待校验表，正式表保持只读
         if (inPublished)
@@ -1099,6 +1106,35 @@ public static class FeishuBitable
         return (true, $"已提交到待校验表（{recId}）{ImageNote()}，等人工校验后并入正式表。");
     }
 
+    /// <summary>
+    /// 单表模式：新建写一行、已有卡覆盖同一行，状态一律「正常」。
+    /// 那一行被人在飞书里删掉时（找到不到记录），清掉本地记录号再按新卡写一行。
+    /// </summary>
+    private static async Task<(bool Ok, string Message)> UploadIntoFormalAsync(
+        string app, string token, string table, CardStore store, Card card, bool inPublished)
+    {
+        // 之前在两表模式下留的待校验记录号，单表模式用不上，顺手清掉
+        if (card.PendingRecordId.Length > 0) store.SetPendingRecordId(card, "");
+
+        if (inPublished)
+        {
+            var (ok, error) = await UpdateRecordAsync(app, table, token, card.SourceId, card, "正常");
+            if (ok)
+                return (true, $"已覆盖正式表里的这条记录（{card.SourceId}，状态「正常」）{ImageNote()}。");
+
+            var gone = error.Contains("record not found", StringComparison.OrdinalIgnoreCase)
+                       || error.Contains("RecordIdNotFound", StringComparison.OrdinalIgnoreCase)
+                       || _lastErrorCode == 200;
+            if (!gone) return (false, "更新正式表失败：" + error);
+            store.SetSourceId(card, ""); // 行已经不在了，当作新卡重写一行
+        }
+
+        var (recId, createError) = await CreateRecordAsync(app, table, token, card, "正常");
+        if (recId.Length == 0) return (false, "写入正式表失败：" + createError);
+        store.SetSourceId(card, recId);
+        return (true, $"已直接写入正式表（{recId}，状态「正常」）{ImageNote()}，不需要人工复核。");
+    }
+
     /// <summary>「含 N 张图片 / 图片没传上去」这类补充说明</summary>
     private static string ImageNote()
     {
@@ -1108,17 +1144,22 @@ public static class FeishuBitable
         return ok + inline + bad;
     }
 
-    /// <summary>批量把本地还没交过的卡片提交到待校验表（用户在设置页手动点，单轮上限 200 张）</summary>
+    /// <summary>
+    /// 批量把本地还没交过的卡片推上去（用户在设置页手动点，单轮上限 200 张）：
+    /// 两表模式进待校验表，单表模式直接进正式表。
+    /// </summary>
     public static async Task<(int Pushed, int Failed, int Total, string Error)> UploadAllAsync(AppSettings settings, CardStore store)
     {
-        var pendingTable = settings.FeishuBitablePendingTableId.Trim();
-        if (pendingTable.Length == 0) return (0, 0, 0, "还没有填待校验表 table_id。");
+        var single = settings.FeishuSingleTable;
+        var targetTable = single ? settings.FeishuBitableTableId.Trim() : settings.FeishuBitablePendingTableId.Trim();
+        if (targetTable.Length == 0)
+            return (0, 0, 0, single ? "还没有填正式表 table_id。" : "还没有填待校验表 table_id。");
         var (token, err) = await EnsureTokenAsync(settings);
         if (token.Length == 0) return (0, 0, 0, err);
 
         var queue = store.Cards
             .Where(c => !c.SourceId.StartsWith("rec", StringComparison.Ordinal))
-            .Where(c => string.IsNullOrWhiteSpace(c.PendingRecordId))
+            .Where(c => single || string.IsNullOrWhiteSpace(c.PendingRecordId))
             .Where(c => !string.IsNullOrWhiteSpace(c.Title) || !string.IsNullOrWhiteSpace(c.FullPreviewText))
             .Take(200)
             .ToList();
@@ -1131,9 +1172,10 @@ public static class FeishuBitable
         foreach (var card in queue)
         {
             if (string.IsNullOrWhiteSpace(card.Uid)) { card.Uid = CardCode.New(); store.Save(card); }
-            var (recId, error) = await CreateRecordAsync(app, pendingTable, token, card, "待校验");
+            var (recId, error) = await CreateRecordAsync(app, targetTable, token, card, single ? "正常" : "待校验");
             if (recId.Length == 0) { failed++; lastError = error; continue; }
-            store.SetPendingRecordId(card, recId);
+            if (single) store.SetSourceId(card, recId);
+            else store.SetPendingRecordId(card, recId);
             pushed++;
         }
         return (pushed, failed, queue.Count, failed > 0 ? lastError : "");
@@ -1247,8 +1289,9 @@ public static class FeishuBitable
         result.Updated = updated + removed;
 
         // 待校验表：只读状态，人工标了「已退回」且这张卡之后又改过，就清标记，让用户能重新上传
+        // 单表模式没有这张表，整段跳过
         var pendingTable = settings.FeishuBitablePendingTableId.Trim();
-        if (pendingTable.Length > 0)
+        if (!settings.FeishuSingleTable && pendingTable.Length > 0)
         {
             var (token, tokenError) = await EnsureTokenAsync(settings);
             if (tokenError.Length == 0)
@@ -1271,7 +1314,9 @@ public static class FeishuBitable
             }
         }
 
-        result.Waiting = store.Cards.Count(c => !string.IsNullOrWhiteSpace(c.PendingRecordId) && !c.SourceId.StartsWith("rec", StringComparison.Ordinal));
+        result.Waiting = settings.FeishuSingleTable
+            ? 0
+            : store.Cards.Count(c => !string.IsNullOrWhiteSpace(c.PendingRecordId) && !c.SourceId.StartsWith("rec", StringComparison.Ordinal));
 
         var notes = new List<string>();
         if (LastImageWarning.Length > 0) notes.Add("部分图片没拉下来：" + LastImageWarning);
@@ -1375,7 +1420,7 @@ public static class FeishuBitable
     }
 
     private static string TableLinkHelp() =>
-        "表格地址形如 https://xxx.feishu.cn/base/bascnXXXXXXXX…?table=tblYYYY… ：base/ 后面那段是 app_token，table= 后面那段是 table_id。"
+        "表格地址形如 https://example.feishu.cn/base/bascnXXXXXXXXXX01?table=tblXXXXXXXXXXXX01 ：base/ 后面那段是 app_token，table= 后面那段是 table_id。"
         + "两段必须来自同一张多维表格；正式表、待校验表各点开自己的页签，分别复制带 table= 的完整地址粘进去。";
 
     private static string TablePermHelp() =>
@@ -1609,9 +1654,19 @@ public static class FeishuBitable
             return r;
         }
 
-        // ④ 待校验表
+        // ④ 待校验表（单表模式没有这一步，直接标成跳过）
         DiagTable? pen = null;
-        if (pending.Length == 0)
+        if (settings.FeishuSingleTable)
+        {
+            r.Steps.Add(new DiagStep
+            {
+                Ok = true,
+                Title = "③ 待校验表",
+                Detail = "单表模式：只用正式表，新建与改动直接写进正式表，不需要待校验表",
+                Badge = "跳过"
+            });
+        }
+        else if (pending.Length == 0)
         {
             r.Steps.Add(new DiagStep
             {
@@ -1692,14 +1747,15 @@ public static class FeishuBitable
         {
             r.Kind = "fields";
             r.Ok = true;
-            r.Headline = "能连上，但两张表的列不齐";
+            r.Headline = settings.FeishuSingleTable ? "能连上，但正式表的列不齐" : "能连上，但两张表的列不齐";
             var bits = new List<string>();
             if (missing.Count > 0)
                 bits.Add("缺 " + string.Join("、", missing.Select(m =>
                     m + "（" + SpecFields.First(s => s.Name == m).TypeLabel + "）")));
             if (wrong.Count > 0) bits.Add("类型不对 " + string.Join("、", wrong));
             r.Verdict = "字段问题：" + string.Join("；", bits) + "。";
-            r.Advice = "应用身份没有「建列」权限，列只能在飞书界面手动加：打开表格 → 最右边「+」→ 字段名照抄、类型按下面的清单选，两张表都要加。"
+            r.Advice = "应用身份没有「建列」权限，列只能在飞书界面手动加：打开表格 → 最右边「+」→ 字段名照抄、类型按下面的清单选，"
+                       + (settings.FeishuSingleTable ? "正式表要加。" : "两张表都要加。")
                        + "非关键列（如「作者」）缺了不阻断上传——速卡会自动去掉这列重试，但那个信息就写不进去；"
                        + "关键列（标题、正文、卡片码、更新时间）缺了同步会缺内容。";
             r.Steps.Add(new DiagStep
@@ -1713,7 +1769,7 @@ public static class FeishuBitable
         }
 
         r.Ok = true;
-        r.Headline = "连接正常，两张表的字段都齐";
+        r.Headline = settings.FeishuSingleTable ? "连接正常，正式表的字段都齐" : "连接正常，两张表的字段都齐";
         r.Verdict = "";
         r.Advice = "";
         r.Steps.Add(new DiagStep
@@ -1748,7 +1804,6 @@ public static class FeishuBitable
         return (app, table);
     }
 }
-
 
 
 
