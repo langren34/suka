@@ -11,7 +11,7 @@ namespace ChatSnippet.Views;
 
 /// <summary>
 /// 「测试连接」的结果弹窗：先用一句话给结论（密钥 / 表格链接 / 权限 / 字段），
-/// 再逐项列出每一步的结果，最后给出两表字段核对明细与标准列清单。
+/// 再逐项列出每一步的结果，最后给出字段核对明细与标准列清单。
 /// </summary>
 public static class ConnectionTestDialog
 {
@@ -140,10 +140,10 @@ public static class ConnectionTestDialog
             root.Children.Add(row);
         }
 
-        // ---- 两表字段明细 ----
+        // ---- 字段明细 ----
         if (report.Tables.Count > 0)
         {
-            root.Children.Add(SectionTitle("两张表的字段"));
+            root.Children.Add(SectionTitle("表的字段"));
             foreach (var t in report.Tables)
             {
                 var box = new Border
@@ -197,9 +197,9 @@ public static class ConnectionTestDialog
 
         if (report.CrossNotes.Count > 0)
         {
-            root.Children.Add(SectionTitle("两表对比"));
+            root.Children.Add(SectionTitle("字段核对"));
             foreach (var n in report.CrossNotes)
-                root.Children.Add(Line("· " + n, n.StartsWith("两张表的列名一致", StringComparison.Ordinal) ? "#067647" : "#B54708"));
+                root.Children.Add(Line("· " + n, n.StartsWith("两张表的列名一致", StringComparison.Ordinal) || n.StartsWith("列名一致", StringComparison.Ordinal) ? "#067647" : "#B54708"));
         }
 
         // ---- 标准列清单 ----
