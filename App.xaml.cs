@@ -6147,6 +6147,43 @@ public partial class App : Application
             return;
         }
 
+        // 自测：分类导航折叠 / 展开（截图 + 断言），输出 shot_nav_open.png / shot_nav_collapsed.png
+        if (e.Args.Contains("--demo-nav-collapse"))
+        {
+            mw.Dispatcher.BeginInvoke(new Action(async () =>
+            {
+                var report = new System.Text.StringBuilder();
+                try
+                {
+                    var panel = mw.DemoShowPanel();
+                    await Task.Delay(1000);
+                    if (panel == null) { report.AppendLine("面板没开，NAV-TEST-FAIL"); return; }
+                    report.AppendLine($"展开态：收着={panel.NavCollapsedForTest} 宽度={panel.NavWidthForTest:0}");
+                    CaptureWindow(panel, Path.Combine(Directory.GetCurrentDirectory(), "shot_nav_open.png"));
+                    await Task.Delay(400);
+
+                    panel.ApplyNavCollapsed(true, save: false);
+                    await Task.Delay(600);
+                    report.AppendLine($"收起后：收着={panel.NavCollapsedForTest} 宽度={panel.NavWidthForTest:0} 展开按钮={panel.NavOpenVisibleForTest}");
+                    CaptureWindow(panel, Path.Combine(Directory.GetCurrentDirectory(), "shot_nav_collapsed.png"));
+                    await Task.Delay(400);
+
+                    panel.ApplyNavCollapsed(false, save: false);
+                    await Task.Delay(600);
+                    report.AppendLine($"再展开：收着={panel.NavCollapsedForTest} 宽度={panel.NavWidthForTest:0} 展开按钮={panel.NavOpenVisibleForTest}");
+                    var pass = panel.NavWidthForTest >= 130 && !panel.NavCollapsedForTest;
+                    report.AppendLine(pass ? "NAV-TEST-PASS" : "NAV-TEST-FAIL");
+                }
+                catch (Exception ex) { report.AppendLine("异常: " + ex); }
+                finally
+                {
+                    File.WriteAllText(Path.Combine(Directory.GetCurrentDirectory(), "nav_collapse_test.txt"), report.ToString());
+                    Current.Shutdown();
+                }
+            }), System.Windows.Threading.DispatcherPriority.Loaded);
+            return;
+        }
+
         if (e.Args.Contains("--demo-panel"))
         {
             mw.Dispatcher.BeginInvoke(new Action(async () =>
