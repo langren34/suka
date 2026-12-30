@@ -3569,7 +3569,7 @@ public partial class App : Application
                     var dir = Path.Combine(Path.GetTempPath(), "chatsnippet-sign-" + Guid.NewGuid().ToString("N"));
                     Directory.CreateDirectory(dir);
                     var store = new CardStore(Path.Combine(dir, "cards.db"), seedIfEmpty: false);
-                    var signature = "签名测试";
+                    var signature = "签名自测用户";
                     var card = new Card
                     {
                         Title = "签名自测 " + DateTime.Now.ToString("HHmmss"),
@@ -4165,6 +4165,102 @@ public partial class App : Application
             return;
         }
 
+        // 自测：单表模式（只用正式表）——新卡写一行，改动覆盖同一行，状态恒为「正常」（v1.2.55）
+        if (e.Args.Contains("--bitable-single-test"))
+        {
+            mw.Dispatcher.BeginInvoke(new Action(async () =>
+            {
+                var report = new System.Text.StringBuilder();
+                var settings = Services.AppSettings.Load();
+                var originalMode = settings.FeishuTableMode;
+                try
+                {
+                    string FieldText(System.Text.Json.JsonElement fields, string name)
+                    {
+                        if (!fields.TryGetProperty(name, out var v)) return "";
+                        if (v.ValueKind == System.Text.Json.JsonValueKind.String) return v.GetString() ?? "";
+                        if (v.ValueKind == System.Text.Json.JsonValueKind.Array)
+                            return string.Concat(v.EnumerateArray().Select(x =>
+                                x.ValueKind == System.Text.Json.JsonValueKind.Object && x.TryGetProperty("text", out var t)
+                                    ? t.GetString() : ""));
+                        if (v.ValueKind == System.Text.Json.JsonValueKind.Object && v.TryGetProperty("text", out var o))
+                            return o.GetString() ?? "";
+                        return v.ToString();
+                    }
+
+                    settings.FeishuTableMode = Services.AppSettings.TableModeSingle;
+                    var app = settings.FeishuBitableAppToken.Trim();
+                    var formal = settings.FeishuBitableTableId.Trim();
+                    report.AppendLine($"app={app} 正式表={formal} 模式={settings.FeishuTableMode}");
+                    if (!settings.FeishuConnected) throw new InvalidOperationException("还没有填飞书应用凭证");
+                    if (formal.Length == 0) throw new InvalidOperationException("还没有填正式表 table_id");
+
+                    var dir = Path.Combine(Path.GetTempPath(), "chatsnippet-single-" + Guid.NewGuid().ToString("N"));
+                    Directory.CreateDirectory(dir);
+                    var store = new CardStore(Path.Combine(dir, "cards.db"), seedIfEmpty: false);
+                    var code = Services.CardCode.New();
+                    var card = new Card
+                    {
+                        Title = "单表自测",
+                        Cat1 = "自测",
+                        KeywordsRaw = "single table test",
+                        PlainText = "第一版正文",
+                        Uid = code,
+                        UpdatedAt = DateTime.Now,
+                        Blocks = new List<ContentBlock> { new() { Type = "text", Content = "第一版正文" } }
+                    };
+                    store.Save(card);
+
+                    var (ok1, msg1) = await Services.FeishuBitable.UploadCardAsync(settings, store, card);
+                    var firstRec = card.SourceId;
+                    report.AppendLine("① 新卡写入正式表：" + (ok1 ? "OK " : "失败 ") + msg1 + $"（记录号={firstRec}）");
+
+                    var (token, terr) = await Services.FeishuBitable.EnsureTokenAsync(settings);
+                    if (token.Length == 0) throw new InvalidOperationException("拿不到 token：" + terr);
+                    var (rows1, e1) = await Services.FeishuBitable.ListAsync(settings, token, formal);
+                    var mine1 = rows1.Where(r => FieldText(r.Fields, "卡片码") == code).ToList();
+                    report.AppendLine($"   回读：同码行数={mine1.Count} 状态={string.Join("/", mine1.Select(r => FieldText(r.Fields, "状态")))} {e1}");
+
+                    card.Title = "单表自测（改过）";
+                    card.PlainText = "第二版正文（改过）";
+                    card.Blocks = new List<ContentBlock> { new() { Type = "text", Content = "第二版正文（改过）" } };
+                    card.UpdatedAt = DateTime.Now.AddMinutes(1);
+                    store.Save(card);
+                    var (ok2, msg2) = await Services.FeishuBitable.UploadCardAsync(settings, store, card);
+                    report.AppendLine("② 改动覆盖同一行：" + (ok2 ? "OK " : "失败 ") + msg2 + $"（记录号={card.SourceId}）");
+
+                    var (rows2, _) = await Services.FeishuBitable.ListAsync(settings, token, formal);
+                    var mine2 = rows2.Where(r => FieldText(r.Fields, "卡片码") == code).ToList();
+                    var state2 = mine2.Count > 0 ? FieldText(mine2[0].Fields, "状态") : "";
+                    var title2 = mine2.Count > 0 ? FieldText(mine2[0].Fields, "标题") : "";
+                    var body2 = mine2.Count > 0 ? FieldText(mine2[0].Fields, "正文") : "";
+                    var sameRec = string.Equals(firstRec, card.SourceId, StringComparison.Ordinal);
+                    report.AppendLine($"   回读：同码行数={mine2.Count} 状态={state2} 标题={title2} 正文含第二版={body2.Contains("第二版")} 记录号未变={sameRec}");
+
+                    var pass = ok1 && mine1.Count == 1 && mine2.Count == 1 && state2.StartsWith("正常")
+                               && body2.Contains("第二版") && sameRec && firstRec.StartsWith("rec");
+                    report.AppendLine(pass ? "SINGLE-TEST-PASS" : "SINGLE-TEST-FAIL");
+
+                    // 收尾：自测写进正式表的那行置「已删除」，别留在正式数据里
+                    if (mine2.Count > 0)
+                    {
+                        var (cok, cerr) = await Services.FeishuBitable.SetRecordStateAsync(app, formal, token, mine2[0].Id, "已删除");
+                        report.AppendLine("清理（置已删除）：" + (cok ? "OK" : cerr));
+                    }
+                }
+                catch (Exception ex) { report.AppendLine("异常: " + ex); }
+                finally
+                {
+                    settings.FeishuTableMode = originalMode;
+                    try { settings.Save(); } catch { /* 忽略 */ }
+                    File.WriteAllText(Path.Combine(Directory.GetCurrentDirectory(), "bitable-single-test.txt"), report.ToString());
+                    Log("bitable-single-test 完成");
+                    Current.Shutdown();
+                }
+            }), System.Windows.Threading.DispatcherPriority.Loaded);
+            return;
+        }
+
         // 自测：已进正式表的卡改了再交一次 —— 应落成「待更新」并复用同一行，正式表不写（v1.2.37）
         if (e.Args.Contains("--bitable-update-test"))
         {
@@ -4743,7 +4839,7 @@ public partial class App : Application
                         new() { Type = "text", Content = "• **21212**" },
                         new() { Type = "text", Content = "1. 第一项 *斜体*" },
                         new() { Type = "text", Content = "2. 第二项 __下划线__ 与 ~~删除线~~ 以及 `inline code`" },
-                        new() { Type = "text", Content = "链接测试 [示例站点](https://example.com)" },
+                        new() { Type = "text", Content = "链接测试 [示例公司](https://example.com)" },
                         new() { Type = "text", Content = "2323： 普通段落没有记号" },
                     };
                     RenderDocReport(Views.MarkdownDoc.Build(blocks, 240), "markdown-doc-test.png", report, "合成样例");
@@ -6767,15 +6863,6 @@ public partial class App : Application
         if (list.Count > 0) SendInput((uint)list.Count, list.ToArray(), System.Runtime.InteropServices.Marshal.SizeOf<INPUT>());
     }
 }
-
-
-
-
-
-
-
-
-
 
 
 
