@@ -1361,49 +1361,36 @@ public partial class App : Application
             Reachable = true,
             FieldsRead = true
         };
-        var pen = new Services.FeishuBitable.DiagTable
-        {
-            Title = "待校验表",
-            TableId = "tblXXXXXXXXXXXX02",
-            Reachable = true,
-            FieldsRead = true
-        };
         foreach (var spec in specs)
         {
             if (!allOk && spec.Name == "作者")
             {
                 off.Missing.Add(spec.Name);
-                pen.Missing.Add(spec.Name);
                 continue;
             }
             off.Names.Add(spec.Name);
-            pen.Names.Add(spec.Name);
         }
         off.Columns = off.Names.Count;
-        pen.Columns = pen.Names.Count;
         if (!allOk)
         {
             off.StateNotes.Add("多了用不到的选项：已完成、已归档");
-            pen.StateNotes.Add("多了用不到的选项：已发布");
         }
 
         var r = new Services.FeishuBitable.DiagReport
         {
             Ok = true,
             Kind = allOk ? "" : "fields",
-            Headline = allOk ? "连接正常，两张表的字段都齐" : "能连上，但两张表的列不齐",
+            Headline = allOk ? "连接正常，正式表的字段都齐" : "能连上，但正式表的列不齐",
             TokenKind = "应用身份"
         };
         r.Tables.Add(off);
-        r.Tables.Add(pen);
         if (!allOk)
         {
             r.Verdict = "字段问题：缺 作者（多行文本）。";
-            r.Advice = "应用身份没有「建列」权限，列只能在飞书界面手动加：打开表格 → 最右边「+」→ 字段名照抄、类型按下面的清单选，两张表都要加。"
+            r.Advice = "应用身份没有「建列」权限，列只能在飞书界面手动加：打开表格 → 最右边「+」→ 字段名照抄、类型按下面的清单选，正式表要加。"
                        + "非关键列（如「作者」）缺了不阻断上传——速卡会自动去掉这列重试，但那个信息就写不进去；"
                        + "关键列（标题、正文、卡片码、更新时间）缺了同步会缺内容。";
         }
-        r.CrossNotes.Add("两张表的列名一致（" + pen.Columns + " 列），上传后人工校验搬行不会丢字段");
         r.Steps.Add(new Services.FeishuBitable.DiagStep
         {
             Ok = true, Title = "① 应用密钥",
@@ -1416,14 +1403,9 @@ public partial class App : Application
         });
         r.Steps.Add(new Services.FeishuBitable.DiagStep
         {
-            Ok = true, Title = "③ 待校验表",
-            Detail = "读到了 " + pen.Columns + " 列", Badge = "通过"
-        });
-        r.Steps.Add(new Services.FeishuBitable.DiagStep
-        {
             Ok = allOk,
-            Title = "④ 字段核对",
-            Detail = allOk ? "标准 " + specs.Length + " 列都在，类型也对；两张表列名一致" : "缺 作者（多行文本）",
+            Title = "③ 字段核对",
+            Detail = allOk ? "标准 " + specs.Length + " 列都在，类型也对" : "缺 作者（多行文本）",
             Badge = allOk ? "通过" : "列不齐"
         });
         return r;
@@ -4172,7 +4154,6 @@ public partial class App : Application
             {
                 var report = new System.Text.StringBuilder();
                 var settings = Services.AppSettings.Load();
-                var originalMode = settings.FeishuTableMode;
                 try
                 {
                     string FieldText(System.Text.Json.JsonElement fields, string name)
@@ -4188,7 +4169,6 @@ public partial class App : Application
                         return v.ToString();
                     }
 
-                    settings.FeishuTableMode = Services.AppSettings.TableModeSingle;
                     var app = settings.FeishuBitableAppToken.Trim();
                     var formal = settings.FeishuBitableTableId.Trim();
                     report.AppendLine($"app={app} 正式表={formal} 模式={settings.FeishuTableMode}");
@@ -4251,7 +4231,6 @@ public partial class App : Application
                 catch (Exception ex) { report.AppendLine("异常: " + ex); }
                 finally
                 {
-                    settings.FeishuTableMode = originalMode;
                     try { settings.Save(); } catch { /* 忽略 */ }
                     File.WriteAllText(Path.Combine(Directory.GetCurrentDirectory(), "bitable-single-test.txt"), report.ToString());
                     Log("bitable-single-test 完成");
@@ -4271,7 +4250,7 @@ public partial class App : Application
                 try
                 {
                     var settings = Services.AppSettings.Load();
-                    report.AppendLine("表结构=" + (settings.FeishuTableMode == "单表" ? "仅正式表" : "正式表+待校验表"));
+                    report.AppendLine("表结构=仅正式表");
                     var dir = Path.Combine(Path.GetTempPath(), "chatsnippet-pull-" + Guid.NewGuid().ToString("N"));
                     Directory.CreateDirectory(dir);
                     var store = new CardStore(Path.Combine(dir, "cards.db"), seedIfEmpty: false);
