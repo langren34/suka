@@ -31,6 +31,7 @@ public partial class MainWindow : Window
         _store = new CardStore();
         _panel = new SearchPanel(_store);
         _panel.SetReadMode(_settings.ReadMode);
+        _panel.RestoreNavState(_settings);
     }
 
     protected override void OnSourceInitialized(EventArgs e)
