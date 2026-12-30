@@ -1,4 +1,4 @@
-﻿using System.Runtime.InteropServices;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -474,7 +474,7 @@ public partial class SearchPanel : Window
         RefreshCards();
     }
 
-    /// <summary>面板顶部的「同步」：勾了自动同步就全量落地，没勾就先弹预览让人挑</summary>
+    /// <summary>面板顶部的「同步」：现在永远先弹预览清单，勾选哪条才同步哪条（v1.2.58 起）</summary>
     private bool _syncNowBusy;
 
     // ---------- 同步进行中的视觉反馈：按钮换配色 + 顶部「正在同步中…」 ----------
@@ -488,6 +488,80 @@ public partial class SearchPanel : Window
     /// <summary>自测用：同步按钮上的忙碌标记</summary>
     internal string SyncBtnTagForTest => SyncBtn.Tag as string ?? "";
 
+    /// <summary>自测用：把同步按钮强制显示出来（演示机没配飞书时它默认是折叠的）</summary>
+    internal void ShowSyncBtnForTest() => SyncBtn.Visibility = Visibility.Visible;
+
+    /// <summary>自测用：读模板里红点与底框的当前状态，确认 pending 触发真的生效</summary>
+    internal string SyncDotStateForTest()
+    {
+        SyncBtn.ApplyTemplate();
+        var dot = SyncBtn.Template?.FindName("Dot", SyncBtn) as System.Windows.Shapes.Ellipse;
+        var bd = SyncBtn.Template?.FindName("Bd", SyncBtn) as Border;
+        return $"dot={(dot == null ? "null" : dot.Visibility.ToString())} bg={(bd == null ? "null" : bd.Background?.ToString())}";
+    }
+
+    /// <summary>自测用：同步按钮上的「有更新」红点是否露出</summary>
+    internal bool SyncPendingForTest => _syncPending;
+
+    private bool _syncPending;
+
+    /// <summary>
+    /// 定时检查发现表里有更新：把同步按钮标红并在右上角点一个小红点，
+    /// 提醒「点一下去挑要同步哪些」，但不自动落地、也不把面板弹出来。
+    /// </summary>
+    internal void ShowSyncPending(bool on)
+    {
+        _syncPending = on;
+        if (!_syncBusyShown) SyncBtn.Tag = on ? "pending" : null;
+        ApplySyncVisual();
+        UpdateSyncTooltip();
+    }
+
+    /// <summary>
+    /// 同步按钮的三种外观（常态 / 忙碌 / 有更新待拖）在这里统一画：
+    /// 模板里的 DataTrigger 绑 Tag 实测取不到值，所以直接改模板元素，不再依赖触发器。
+    /// </summary>
+    private void ApplySyncVisual()
+    {
+        var tpl = SyncBtn.Template;
+        SyncBtn.ApplyTemplate();
+        tpl = SyncBtn.Template;
+        if (tpl == null) return;
+        var bd = tpl.FindName("Bd", SyncBtn) as Border;
+        var ico = tpl.FindName("Ico", SyncBtn) as TextBlock;
+        var dot = tpl.FindName("Dot", SyncBtn) as System.Windows.Shapes.Ellipse;
+        if (_syncBusyShown)
+        {
+            if (bd != null)
+            {
+                bd.Background = (System.Windows.Media.Brush)FindResource("AccentSoftBrush");
+                bd.BorderBrush = (System.Windows.Media.Brush)FindResource("AccentBrush");
+            }
+            if (ico != null) ico.Foreground = (System.Windows.Media.Brush)FindResource("AccentBrush");
+            if (dot != null) dot.Visibility = Visibility.Collapsed;
+        }
+        else if (_syncPending)
+        {
+            if (bd != null)
+            {
+                bd.Background = new SolidColorBrush(Color.FromRgb(0xFF, 0xF1, 0xF0));
+                bd.BorderBrush = new SolidColorBrush(Color.FromRgb(0xF5, 0xB5, 0xB3));
+            }
+            if (ico != null) ico.Foreground = new SolidColorBrush(Color.FromRgb(0xE5, 0x48, 0x4D));
+            if (dot != null) dot.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            if (bd != null)
+            {
+                bd.Background = SyncBtn.Background;
+                bd.BorderBrush = SyncBtn.BorderBrush;
+            }
+            if (ico != null) ico.Foreground = new SolidColorBrush(Color.FromRgb(0x5F, 0x5F, 0x5F));
+            if (dot != null) dot.Visibility = Visibility.Collapsed;
+        }
+    }
+
     /// <summary>
     /// 同步开始/结束时调用：右上角同步按钮换成强调色并转图标，标签行中间显示「正在同步中…」。
     /// 定时同步在面板关着的时候也会走到这里，所以只改状态，不强行把面板弹出来。
@@ -496,7 +570,7 @@ public partial class SearchPanel : Window
     {
         if (_syncBusyShown == busy && text == null) return;
         _syncBusyShown = busy;
-        SyncBtn.Tag = busy ? "busy" : null;
+        SyncBtn.Tag = busy ? "busy" : (_syncPending ? "pending" : null);
         SyncBtn.IsEnabled = !busy;
         SyncBtn.Cursor = busy ? System.Windows.Input.Cursors.AppStarting : System.Windows.Input.Cursors.Hand;
         SyncBusyText.Text = string.IsNullOrWhiteSpace(text) ? "正在同步中" : text;
@@ -518,6 +592,7 @@ public partial class SearchPanel : Window
         {
             _syncBusySpin?.Stop(SyncBusyHint);
         }
+        ApplySyncVisual();
     }
 
     private async void SyncNow_Click(object sender, RoutedEventArgs e)
@@ -529,24 +604,14 @@ public partial class SearchPanel : Window
 
         _syncNowBusy = true;
         SetSyncBusy(true);
-        ShowToast("正在同步飞书多维表格…");
+        ShowToast("正在读取飞书表格…");
         try
         {
-            if (settings.FeishuSyncEnabled)
-            {
-                var r = await Services.FeishuBitable.SyncAsync(settings, Host.Store);
-                RefreshCards();
-                ShowToast(r.Ok
-                    ? $"✓ 同步完成：新增 {r.Created} · 更新 {r.Updated} · 待人工校验 {r.Waiting}"
-                    : "同步失败：" + r.Error);
-                if (!r.Ok) App.Log("面板同步失败：" + r.Error);
-            }
-            else
-            {
-                var text = await Host.PreviewFeishuSyncAsync();
-                RefreshCards();
-                ShowToast(text);
-            }
+            // v1.2.58 起不管是手动还是开了定时检查，点同步都是「先看清单再决定」：
+            // 弹预览窗口列出差量，全量或挑几条由用户自己勾。
+            var text = await Host.PreviewFeishuSyncAsync();
+            RefreshCards();
+            ShowToast(text);
         }
         catch (Exception ex)
         {
@@ -571,7 +636,11 @@ public partial class SearchPanel : Window
         var tail = settings.FeishuLastSyncAt > 0
             ? "上次同步：" + DateTimeOffset.FromUnixTimeMilliseconds(settings.FeishuLastSyncAt).LocalDateTime.ToString("MM-dd HH:mm")
             : "还没同步过";
-        SyncBtn.ToolTip = "与飞书多维表格同步（未开自动同步时会先弹预览勾选）\n" + tail;
+        var pending = _syncPending ? "\n表里有新内容：点一下先看清单，全量或挑几条自己定" : "";
+        var auto = settings.FeishuSyncEnabled
+            ? $"\n定时检查：每 {AppSettings.SyncIntervalText(settings.FeishuSyncMinutes)} 查一次，有更新会在这里点红点"
+            : "";
+        SyncBtn.ToolTip = "与飞书多维表格同步：先弹预览清单，勾选要同步的条目\n" + tail + pending + auto;
     }
 
     private void RefreshChipVisual()
