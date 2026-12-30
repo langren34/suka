@@ -28,6 +28,12 @@ public partial class CardEditor : Window
 
         Title = _card.Id == 0 ? "新建卡片" : "编辑卡片";
         DeleteBtn.Visibility = _card.Id == 0 ? Visibility.Collapsed : Visibility.Visible;
+        if (_card.Id != 0)
+        {
+            TimeLine.Text = "更新于 " + _card.ExactTime;
+            TimeLine.ToolTip = _card.ExactTimeTip;
+            TimeLine.Visibility = Visibility.Visible;
+        }
 
         TitleBox.Text = _card.Title;
         Cat1Box.Text = _card.Cat1;
