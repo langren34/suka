@@ -1364,6 +1364,41 @@ public static class FeishuBitable
     }
 
     /// <summary>
+    /// 批量上传的一条待办（v1.2.72）：给预览清单用——哪张卡、算新建还是覆盖、覆盖时表里那一行的记录号。
+    /// <see cref="Selected"/> 由预览窗维护，默认全选；上传时只取勾中的。
+    /// </summary>
+    public sealed class UploadItem
+    {
+        public Card Card { get; init; } = null!;
+        public bool IsNew { get; init; }
+        public string RecId { get; init; } = "";
+        public bool Selected { get; set; } = true;
+
+        public string ActionText => IsNew ? "新建" : "覆盖";
+    }
+
+    /// <summary>把勾选清单分成「要新建的」和「要覆盖的」，上传与自测共用这一份分组规则</summary>
+    private static (List<Card> News, List<(Card Card, string RecId)> Changes) SplitPicked(
+        IEnumerable<UploadItem> picked)
+    {
+        var news = new List<Card>();
+        var changes = new List<(Card, string)>();
+        foreach (var it in picked)
+        {
+            if (it.IsNew) news.Add(it.Card);
+            else changes.Add((it.Card, it.RecId));
+        }
+        return (news, changes);
+    }
+
+    /// <summary>模拟「用户在清单里勾选了一部分」之后的分组结果（--upload-pick-test 用，不发网络请求）</summary>
+    internal static (int News, int Changes) SplitPickedForTest(IEnumerable<UploadItem> picked)
+    {
+        var (news, changes) = SplitPicked(picked);
+        return (news.Count, changes.Count);
+    }
+
+    /// <summary>
     /// 读一遍目标表，按「记录号」和「卡片码」各建一份索引，值是该行的更新时间。
     /// 批量上传前用它核对：既要知道表里有没有这张卡，也要知道表里那一行是不是比本地旧。
     /// </summary>
@@ -1431,6 +1466,29 @@ public static class FeishuBitable
         return (plan.NewCards.Count, plan.Changed.Count);
     }
 
+    /// <summary>
+    /// 批量上传前先算清单（v1.2.72）：读一遍表，列出这一轮能上传哪些卡——表里没有的算新建，
+    /// 本地比表里新或标题/分类不一样的算覆盖。返回的列表给预览窗勾选用，默认全选。
+    /// </summary>
+    public static async Task<(List<UploadItem> Items, string Error)> PlanUploadAsync(
+        AppSettings settings, CardStore store)
+    {
+        var single = settings.FeishuSingleTable;
+        var table = single ? settings.FeishuBitableTableId.Trim() : settings.FeishuBitablePendingTableId.Trim();
+        if (table.Length == 0)
+            return (new List<UploadItem>(), single ? "还没有填正式表 table_id。" : "还没有填待校验表 table_id。");
+        var (token, err) = await EnsureTokenAsync(settings);
+        if (token.Length == 0) return (new List<UploadItem>(), err);
+        var (byRec, byCode, indexError) = await TableIndexAsync(settings, token, table);
+        if (indexError.Length > 0)
+            return (new List<UploadItem>(), (single ? "读不到正式表现有内容：" : "读不到待校验表现有内容：") + indexError);
+        var plan = BuildPlan(store, single, byRec, byCode);
+        var items = new List<UploadItem>(plan.Total);
+        foreach (var card in plan.NewCards) items.Add(new UploadItem { Card = card, IsNew = true });
+        foreach (var (card, recId) in plan.Changed) items.Add(new UploadItem { Card = card, IsNew = false, RecId = recId });
+        return (items, "");
+    }
+
     /// <summary>数一下要上传多少张（新卡 / 改过的卡），面板确认框用这个数，会先读一次表</summary>
     public static async Task<(int NewCount, int ChangedCount, string Error)> CountPendingAsync(
         AppSettings settings, CardStore store)
@@ -1452,9 +1510,10 @@ public static class FeishuBitable
     /// 批量上传（首页上传按钮与设置页「全部写入正式表」共用，单轮上限 200 张）：
     /// 表里没有的卡新建一行；本地改过、表里还是旧版本的卡覆盖同一行（同卡片码不新增行）。
     /// 两表模式下新建进待校验表。
+    /// <paramref name="picked"/> 不为空时只上传这些（用户在预览清单里勾选的结果），不再重新算一遍清单。
     /// </summary>
     public static async Task<(int Created, int Updated, int Failed, int Total, string Error)> UploadAllAsync(
-        AppSettings settings, CardStore store)
+        AppSettings settings, CardStore store, IReadOnlyList<UploadItem>? picked = null)
     {
         var single = settings.FeishuSingleTable;
         var targetTable = single ? settings.FeishuBitableTableId.Trim() : settings.FeishuBitablePendingTableId.Trim();
@@ -1463,19 +1522,31 @@ public static class FeishuBitable
         var (token, err) = await EnsureTokenAsync(settings);
         if (token.Length == 0) return (0, 0, 0, 0, err);
 
-        // 先读一遍目标表现有的行（记录号 + 卡片码 + 那行的更新时间）：
-        // 只按本地 SourceId 判断会漏——表被清空/删行、或本地改了内容但表里还是旧版，都会看着「没反应」。
-        var (byRec, byCode, indexError) = await TableIndexAsync(settings, token, targetTable);
-        if (indexError.Length > 0)
-            return (0, 0, 0, 0, (single ? "读不到正式表现有内容：" : "读不到待校验表现有内容：") + indexError);
-        var plan = BuildPlan(store, single, byRec, byCode);
-        if (plan.Total == 0) return (0, 0, 0, 0, "");
+        List<Card> news;
+        List<(Card Card, string RecId)> changes;
+        if (picked != null)
+        {
+            // 已经算过清单（预览窗勾选）：直接用勾中的这些，不再读表重算，免得用户勾完看到的内容又变了
+            (news, changes) = SplitPicked(picked);
+        }
+        else
+        {
+            // 先读一遍目标表现有的行（记录号 + 卡片码 + 那行的更新时间）：
+            // 只按本地 SourceId 判断会漏——表被清空/删行、或本地改了内容但表里还是旧版，都会看着「没反应」。
+            var (byRec, byCode, indexError) = await TableIndexAsync(settings, token, targetTable);
+            if (indexError.Length > 0)
+                return (0, 0, 0, 0, (single ? "读不到正式表现有内容：" : "读不到待校验表现有内容：") + indexError);
+            var plan = BuildPlan(store, single, byRec, byCode);
+            news = plan.NewCards;
+            changes = plan.Changed;
+        }
+        if (news.Count + changes.Count == 0) return (0, 0, 0, 0, "");
 
         var app = settings.FeishuBitableAppToken.Trim();
         var budget = 200;
-        var news = plan.NewCards.Take(budget).ToList();
+        news = news.Take(budget).ToList();
         budget -= news.Count;
-        var changes = plan.Changed.Take(budget).ToList();
+        changes = changes.Take(budget).ToList();
 
         var created = 0;
         var updated = 0;
