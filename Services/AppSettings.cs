@@ -32,6 +32,12 @@ public sealed class AppSettings
     /// <summary>阅读模式（v1.2.13，默认关）：双击不再直接复制，改为打开只读阅览框看全文</summary>
     public bool ReadMode { get; set; }
 
+    /// <summary>分类导航栏是否收起（v1.2.61，默认展开；收起后列表占满整行，Ctrl+B 或左侧按钮展开）</summary>
+    public bool NavCollapsed { get; set; }
+
+    /// <summary>分类导航栏宽度（拖动分隔条后记住；0 表示用默认 184）</summary>
+    public double NavWidth { get; set; }
+
     // ---------- 剪切板历史（v1.2.0，独立功能，不影响卡片数据） ----------
 
     /// <summary>记录剪贴板历史（默认开）</summary>
