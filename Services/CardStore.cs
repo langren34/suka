@@ -236,15 +236,19 @@ public sealed class CardStore
         cmd.Parameters.AddWithValue("$pend", card.PendingRecordId ?? "");
     }
 
-    /// <summary>只改分类：不动正文、不动更新时间（卡片右键「移动到分类」）</summary>
+    /// <summary>
+    /// 只改分类：不动正文，但更新时间要跟着走。
+    /// 分类是会上传的字段之一，时间戳不动的话批量上传会按「和表里一致」跳过，看着像没反应。
+    /// </summary>
     public void MoveCategory(Card card, string c1, string c2, string c3)
     {
         using var c = Open();
         using var cmd = c.CreateCommand();
-        cmd.CommandText = "UPDATE cards SET cat1=$c1,cat2=$c2,cat3=$c3 WHERE id=$id";
+        cmd.CommandText = "UPDATE cards SET cat1=$c1,cat2=$c2,cat3=$c3,updated_at=$u WHERE id=$id";
         cmd.Parameters.AddWithValue("$c1", c1 ?? "");
         cmd.Parameters.AddWithValue("$c2", c2 ?? "");
         cmd.Parameters.AddWithValue("$c3", c3 ?? "");
+        cmd.Parameters.AddWithValue("$u", DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"));
         cmd.Parameters.AddWithValue("$id", card.Id);
         cmd.ExecuteNonQuery();
         Reload();
@@ -357,7 +361,10 @@ public sealed class CardStore
         return path;
     }
 
-    /// <summary>分类重命名：只改这一层级的名字，卡片正文与更新时间不变；改到已存在的同名分类即合并</summary>
+    /// <summary>
+    /// 分类重命名：只改这一层级的名字，卡片正文不变；改到已存在的同名分类即合并。
+    /// 更新时间一起刷新——分类是要上传的字段，时间不动会让批量上传把它判成「和表里一致」。
+    /// </summary>
     public int RenameCategory(string c1, string c2, string c3, int level, string newName)
     {
         newName = (newName ?? "").Trim();
@@ -367,22 +374,23 @@ public sealed class CardStore
         switch (level)
         {
             case 1:
-                cmd.CommandText = "UPDATE cards SET cat1=$new WHERE cat1=$p1";
+                cmd.CommandText = "UPDATE cards SET cat1=$new,updated_at=$u WHERE cat1=$p1";
                 cmd.Parameters.AddWithValue("$p1", c1 ?? "");
                 break;
             case 2:
-                cmd.CommandText = "UPDATE cards SET cat2=$new WHERE cat1=$p1 AND cat2=$p2";
+                cmd.CommandText = "UPDATE cards SET cat2=$new,updated_at=$u WHERE cat1=$p1 AND cat2=$p2";
                 cmd.Parameters.AddWithValue("$p1", c1 ?? "");
                 cmd.Parameters.AddWithValue("$p2", c2 ?? "");
                 break;
             default:
-                cmd.CommandText = "UPDATE cards SET cat3=$new WHERE cat1=$p1 AND cat2=$p2 AND cat3=$p3";
+                cmd.CommandText = "UPDATE cards SET cat3=$new,updated_at=$u WHERE cat1=$p1 AND cat2=$p2 AND cat3=$p3";
                 cmd.Parameters.AddWithValue("$p1", c1 ?? "");
                 cmd.Parameters.AddWithValue("$p2", c2 ?? "");
                 cmd.Parameters.AddWithValue("$p3", c3 ?? "");
                 break;
         }
         cmd.Parameters.AddWithValue("$new", newName);
+        cmd.Parameters.AddWithValue("$u", DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"));
         var n = cmd.ExecuteNonQuery();
         Reload();
         return n;
@@ -396,21 +404,22 @@ public sealed class CardStore
         switch (level)
         {
             case 1:
-                cmd.CommandText = "UPDATE cards SET cat1='',cat2='',cat3='' WHERE cat1=$p1";
+                cmd.CommandText = "UPDATE cards SET cat1='',cat2='',cat3='',updated_at=$u WHERE cat1=$p1";
                 cmd.Parameters.AddWithValue("$p1", c1 ?? "");
                 break;
             case 2:
-                cmd.CommandText = "UPDATE cards SET cat2='',cat3='' WHERE cat1=$p1 AND cat2=$p2";
+                cmd.CommandText = "UPDATE cards SET cat2='',cat3='',updated_at=$u WHERE cat1=$p1 AND cat2=$p2";
                 cmd.Parameters.AddWithValue("$p1", c1 ?? "");
                 cmd.Parameters.AddWithValue("$p2", c2 ?? "");
                 break;
             default:
-                cmd.CommandText = "UPDATE cards SET cat3='' WHERE cat1=$p1 AND cat2=$p2 AND cat3=$p3";
+                cmd.CommandText = "UPDATE cards SET cat3='',updated_at=$u WHERE cat1=$p1 AND cat2=$p2 AND cat3=$p3";
                 cmd.Parameters.AddWithValue("$p1", c1 ?? "");
                 cmd.Parameters.AddWithValue("$p2", c2 ?? "");
                 cmd.Parameters.AddWithValue("$p3", c3 ?? "");
                 break;
         }
+        cmd.Parameters.AddWithValue("$u", DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"));
         var n = cmd.ExecuteNonQuery();
         Reload();
         return n;
