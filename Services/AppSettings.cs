@@ -112,11 +112,50 @@ public sealed class AppSettings
     [JsonIgnore]
     public bool FeishuSingleTable => true;
 
-    /// <summary>开启定时同步</summary>
+    /// <summary>
+    /// 开启定时检查（v1.2.58 起不再是「到点直接落地」，而是到点只查有没有更新，有了在面板同步按钮上打红点）
+    /// </summary>
     public bool FeishuSyncEnabled { get; set; }
 
-    /// <summary>定时同步间隔（分钟），0 表示只手动同步</summary>
-    public int FeishuSyncMinutes { get; set; } = 5;
+    /// <summary>
+    /// 定时检查间隔（分钟）。v1.2.58 起最小 1 小时，可选 1 小时 / 12 小时 / 1 天 / 15 天 / 30 天；
+    /// 旧配置里的 1/5/10/30/60 分钟读出来一律按 1 小时处理。
+    /// </summary>
+    public int FeishuSyncMinutes
+    {
+        get => _syncMinutes;
+        set => _syncMinutes = NormalizeSyncMinutes(value);
+    }
+
+    private int _syncMinutes = 60;
+
+    /// <summary>可选的定时检查间隔（分钟）：1 小时、12 小时、1 天、15 天、30 天</summary>
+    public static readonly int[] SyncIntervalChoices = { 60, 720, 1440, 21600, 43200 };
+
+    /// <summary>对应上面的中文标签（设置页下拉用）</summary>
+    public static readonly string[] SyncIntervalLabels = { "1 小时", "12 小时", "1 天", "15 天", "30 天" };
+
+    /// <summary>把任意分钟值收敛到允许的档位：小于 1 小时按 1 小时，其余取最接近的一档</summary>
+    public static int NormalizeSyncMinutes(int minutes)
+    {
+        if (minutes <= 60) return 60;
+        var best = SyncIntervalChoices[0];
+        var bestGap = Math.Abs(minutes - best);
+        foreach (var choice in SyncIntervalChoices)
+        {
+            var gap = Math.Abs(minutes - choice);
+            if (gap < bestGap) { best = choice; bestGap = gap; }
+        }
+        return best;
+    }
+
+    /// <summary>间隔的中文标签，给状态行用</summary>
+    public static string SyncIntervalText(int minutes)
+    {
+        var normalized = NormalizeSyncMinutes(minutes);
+        var index = Array.IndexOf(SyncIntervalChoices, normalized);
+        return index >= 0 ? SyncIntervalLabels[index] : "1 小时";
+    }
 
     /// <summary>上次同步成功时间（Unix 毫秒）</summary>
     public long FeishuLastSyncAt { get; set; }
