@@ -143,32 +143,34 @@ public partial class MainWindow : Window
             return "先填正式表 table_id，才有地方写入。";
         // 待上传数不能只看本地记录号：表被清空/删行后本地还记着老记录号，会算成 0、点上去像没反应；
         // 本地改过内容但表里还是旧版本，也要算进来（否则改完卡片点批量上传同样没反应）
-        int newCount, changedCount;
+        List<Services.FeishuBitable.UploadItem> items;
         _panel?.SetSyncBusy(true, "正在核对正式表…");
         try
         {
-            var (n, c, waitError) = await Services.FeishuBitable.CountPendingAsync(_settings, _store);
+            var (list, waitError) = await Services.FeishuBitable.PlanUploadAsync(_settings, _store);
             if (waitError.Length > 0) return "上传前先核对表里的内容：" + waitError;
-            newCount = n;
-            changedCount = c;
+            items = list;
         }
         finally
         {
             _panel?.SetSyncBusy(false);
         }
-        if (newCount + changedCount == 0)
+        if (items.Count == 0)
             return "正式表和本地一致（记录号/卡片码对上了，内容也没比表里新），没有要上传的。";
-        var parts = new List<string>();
-        if (newCount > 0) parts.Add($"{newCount} 张新卡（新建一行、状态「正常」）");
-        if (changedCount > 0) parts.Add($"{changedCount} 张改过的卡（覆盖表里同卡片码那一行）");
-        var confirm = $"把本地 {Math.Min(newCount + changedCount, 200)} 张写入正式表？\n\n"
-                      + string.Join("\n", parts) + "\n\n直接写入，不经过人工复核。";
-        if (!autoConfirm && MessageBox.Show(confirm, "写入正式表", MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK)
-            return "";
+
+        // v1.2.72：先出清单让人自己挑（默认全选），确认了才写
+        IReadOnlyList<Services.FeishuBitable.UploadItem> picked = items;
+        if (!autoConfirm)
+        {
+            var preview = new Views.UploadPreviewWindow(items);
+            if (preview.ShowDialog() != true) return "";
+            picked = preview.PickedItems;
+            if (picked.Count == 0) return "";
+        }
         _panel?.SetSyncBusy(true, "正在批量上传…");
         try
         {
-            var (created, updated, failed, total, error) = await Services.FeishuBitable.UploadAllAsync(_settings, _store);
+            var (created, updated, failed, total, error) = await Services.FeishuBitable.UploadAllAsync(_settings, _store, picked);
             var doneParts = new List<string>();
             if (created > 0) doneParts.Add($"新建 {created} 张");
             if (updated > 0) doneParts.Add($"覆盖 {updated} 张已改动的");
