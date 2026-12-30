@@ -1332,6 +1332,56 @@ public static class FeishuBitable
     }
 
     /// <summary>
+    /// 读一遍目标表，拿到「现有的记录号 + 卡片码」。批量上传前用它核对，
+    /// 避免本地记着失效记录号却以为已经传过。
+    /// </summary>
+    private static async Task<(HashSet<string> RecIds, HashSet<string> Codes, string Error)> TableIndexAsync(
+        AppSettings settings, string token, string table)
+    {
+        var (rows, error) = await ListAsync(settings, token, table);
+        var recIds = new HashSet<string>(StringComparer.Ordinal);
+        var codes = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var (rid, fields) in rows)
+        {
+            if (rid.Length > 0) recIds.Add(rid);
+            var code = Text(fields, FCode).Trim();
+            if (code.Length > 0) codes.Add(code);
+        }
+        return (recIds, codes, error);
+    }
+
+    /// <summary>这张卡是不是真的还在表里：记录号对得上，或者卡片码对得上（后者兜底老数据）</summary>
+    private static bool StillInTable(Card card, HashSet<string> recIds, HashSet<string> codes)
+    {
+        var sid = card.SourceId ?? "";
+        if (sid.StartsWith("rec", StringComparison.Ordinal) && recIds.Contains(sid)) return true;
+        return !string.IsNullOrWhiteSpace(card.Uid) && codes.Contains(card.Uid);
+    }
+
+    /// <summary>本地还没进表、值得上传的卡片（批量上传的确认框和实际提交共用这一份判断）</summary>
+    private static List<Card> Unsent(CardStore store, bool single, HashSet<string> recIds, HashSet<string> codes)
+        => store.Cards
+            .Where(c => !StillInTable(c, recIds, codes))
+            .Where(c => single || string.IsNullOrWhiteSpace(c.PendingRecordId))
+            .Where(c => !string.IsNullOrWhiteSpace(c.Title) || !string.IsNullOrWhiteSpace(c.FullPreviewText))
+            .ToList();
+
+    /// <summary>数一下本地还有几张真的不在表里（面板按钮的提示与确认框用这个数，会先读一次表）</summary>
+    public static async Task<(int Count, string Error)> CountUnsentAsync(AppSettings settings, CardStore store)
+    {
+        var single = settings.FeishuSingleTable;
+        var table = single ? settings.FeishuBitableTableId.Trim() : settings.FeishuBitablePendingTableId.Trim();
+        if (table.Length == 0)
+            return (0, single ? "还没有填正式表 table_id。" : "还没有填待校验表 table_id。");
+        var (token, err) = await EnsureTokenAsync(settings);
+        if (token.Length == 0) return (0, err);
+        var (recIds, codes, indexError) = await TableIndexAsync(settings, token, table);
+        if (indexError.Length > 0)
+            return (0, (single ? "读不到正式表现有内容：" : "读不到待校验表现有内容：") + indexError);
+        return (Unsent(store, single, recIds, codes).Count, "");
+    }
+
+    /// <summary>
     /// 批量把本地还没交过的卡片推上去（用户在设置页手动点，单轮上限 200 张）：
     /// 两表模式进待校验表，单表模式直接进正式表。
     /// </summary>
@@ -1344,12 +1394,12 @@ public static class FeishuBitable
         var (token, err) = await EnsureTokenAsync(settings);
         if (token.Length == 0) return (0, 0, 0, err);
 
-        var queue = store.Cards
-            .Where(c => !c.SourceId.StartsWith("rec", StringComparison.Ordinal))
-            .Where(c => single || string.IsNullOrWhiteSpace(c.PendingRecordId))
-            .Where(c => !string.IsNullOrWhiteSpace(c.Title) || !string.IsNullOrWhiteSpace(c.FullPreviewText))
-            .Take(200)
-            .ToList();
+        // 先读一遍目标表现在有哪些行：只按本地 SourceId 判断会漏——在飞书里把表清空、或把某几行
+        // 删掉之后，本地还记着老记录号，会以为全都传过了，点上传看起来就像没反应。
+        var (recIds, codes, indexError) = await TableIndexAsync(settings, token, targetTable);
+        if (indexError.Length > 0)
+            return (0, 0, 0, (single ? "读不到正式表现有内容：" : "读不到待校验表现有内容：") + indexError);
+        var queue = Unsent(store, single, recIds, codes).Take(200).ToList();
         if (queue.Count == 0) return (0, 0, 0, "");
 
         var app = settings.FeishuBitableAppToken.Trim();
@@ -1620,7 +1670,7 @@ public static class FeishuBitable
     }
 
     private static string TableLinkHelp() =>
-        "表格地址形如 https://example.feishu.cn/base/bascn…?table=tblXXXX… ：base/ 后面那段是 app_token，table= 后面那段是 table_id。"
+        "表格地址形如 https://example.feishu.cn/base/bascnXXXXXXXX…?table=tblXXXXXXXX… ：base/ 后面那段是 app_token，table= 后面那段是 table_id。"
         + "两段必须来自同一张多维表格；正式表、待校验表各点开自己的页签，分别复制带 table= 的完整地址粘进去。";
 
     private static string TablePermHelp() =>
