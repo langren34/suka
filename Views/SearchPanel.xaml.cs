@@ -87,22 +87,20 @@ public partial class SearchPanel : Window
     /// 按列表实际宽度决定卡片宽：能排两列就两列均分，排不下就一列。
     /// 每张卡自己带 12px 右外边距（模板里写死），所以「能放几列」要按 Width+12 算，
     /// 否则算出来的宽度多出 12px，两列挤成一列、单列也会横向溢出被裁掉右边一截。
+    /// 再留出 10px 给右侧滚动条：面板的滚动条是细条，会压在内容上面，
+    /// 卡片宽度贴着列表右边界时右边框正好被它盖住（窗口收到最窄时最明显）。
     /// 宽度写进 ListBox.Tag，模板里绑过去。
     /// </summary>
     private static void UpdateListCardWidth(ListBox list)
     {
-        var avail = list.ActualWidth;
-        if (avail < 180) return;
+        var avail = list.ActualWidth - 10;   // 给右侧滚动条让位
+        if (avail < 170) avail = list.ActualWidth;
+        if (avail < 140) return;
         const double gap = 12;   // 卡片自身右外边距，也是列间距
         const double minCol = 240;
-        double w;
         var cols = Math.Min(2, Math.Max(1, (int)Math.Floor((avail + gap) / (minCol + gap))));
-        if (cols == 2 && Math.Floor(avail / 2) - gap - 1 < minCol)
-        {
-            // 两列时每列不到 240：说明宽度只够一列，别硬塞
-            cols = 1;
-        }
-        w = Math.Floor(avail / cols) - gap - 1;
+        if (cols == 2 && Math.Floor(avail / 2) - gap - 1 < minCol) cols = 1; // 每列不到 240 就别硬塞两列
+        var w = Math.Floor(avail / cols) - gap - 1;
         if (w > 460) w = 460;                    // 单列也不横贯整个宽面板
         if (w < 160) w = 160;                    // 极窄兜底，至少还能看清标题
         if (list.Tag is double old && Math.Abs(old - w) < 1) return;
