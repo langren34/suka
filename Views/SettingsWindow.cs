@@ -267,7 +267,7 @@ public sealed class SettingsWindow : Window
         page.Children.Add(Section("外观"));
         _themeButtons.Clear();
 
-        var options = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        var options = new WrapPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         foreach (var scheme in Theme.All)
         {
             var dot = new Border
@@ -305,8 +305,8 @@ public sealed class SettingsWindow : Window
 
         var hint = new TextBlock
         {
-            Text = "速卡紫＝程序原有品牌色；Windows 11 蓝＝跟着系统控件走，最像原生应用。只换强调色（按钮、选中线、图标、标签下划线、悬浮球），"
-                 + "卡片与文字仍是 Win11 中性配色；点一下立即生效，不用重启。",
+            Text = "速卡紫＝程序原有品牌色；Windows 11 蓝＝跟着系统控件走，最像原生应用；速卡青＝冷静的青绿；速卡橙＝偏暖的橙。"
+                 + "只换强调色（按钮、选中线、图标、标签下划线、悬浮球），卡片与文字仍是 Win11 中性配色；点一下立即生效，不用重启。",
             FontSize = 11,
             Foreground = Brush("#818797"),
             TextWrapping = TextWrapping.Wrap,
