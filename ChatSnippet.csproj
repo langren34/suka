@@ -7,9 +7,9 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <UseWPF>true</UseWPF>
     <UseWindowsForms>true</UseWindowsForms>
-    <Version>1.2.60</Version>
-    <AssemblyVersion>1.2.60.0</AssemblyVersion>
-    <FileVersion>1.2.60.0</FileVersion>
+    <Version>1.2.61</Version>
+    <AssemblyVersion>1.2.61.0</AssemblyVersion>
+    <FileVersion>1.2.61.0</FileVersion>
     <ApplicationIcon>Assets\app.ico</ApplicationIcon>
     <AssemblyTitle>速卡</AssemblyTitle>
     <Product>速卡 · 聊天速查（ChatSnippet）</Product>
