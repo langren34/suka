@@ -67,25 +67,43 @@ public static class FeishuMedia
         if (string.IsNullOrWhiteSpace(localPath) || !File.Exists(localPath))
             return ("", "图片文件不存在：" + localPath);
 
-        var info = new FileInfo(localPath);
-        if (info.Length > MaxBytes) return ("", $"图片超过 20 MB，飞书不收：{info.Name}");
+        // 截图多半是 BMP/超大 PNG，先压成 JPEG 再传：8 MB → 几百 KB，传得快、也不容易顶到 20 MB 上限
+        var uploadPath = CompressForUpload(localPath, out var temp);
+        try
+        {
+            // 压成 JPEG 之后文件名也跟着换扩展名，否则飞书按 .bmp 认类型，预览会当损坏图片
+            var displayName = temp.Length > 0
+                ? Path.GetFileNameWithoutExtension(localPath) + ".jpg"
+                : Path.GetFileName(localPath);
+            return await UploadPreparedAsync(appToken, token, uploadPath, displayName);
+        }
+        finally
+        {
+            if (temp.Length > 0) { try { File.Delete(temp); } catch { /* 临时文件留到系统清理 */ } }
+        }
+    }
+
+    private static async Task<(string Token, string Error)> UploadPreparedAsync(string appToken, string token, string uploadPath, string displayName)
+    {
+        var info = new FileInfo(uploadPath);
+        if (info.Length > MaxBytes) return ("", $"图片超过 20 MB，飞书不收：{displayName}");
 
         LoadCache();
-        var key = HashKey(localPath);
+        var key = HashKey(uploadPath);
         if (key.Length > 0 && TokenCache.TryGetValue(key, out var cached) && cached.Length > 0)
             return (cached, "");
 
         try
         {
             using var form = new MultipartFormDataContent();
-            form.Add(new StringContent(SafeName(info.Name)), "file_name");
+            form.Add(new StringContent(SafeName(displayName)), "file_name");
             form.Add(new StringContent("bitable_image"), "parent_type");
             form.Add(new StringContent(appToken), "parent_node");
             form.Add(new StringContent(info.Length.ToString()), "size");
-            var bytes = await File.ReadAllBytesAsync(localPath);
+            var bytes = await File.ReadAllBytesAsync(uploadPath);
             var file = new ByteArrayContent(bytes);
-            file.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue(GuessMime(info.Name));
-            form.Add(file, "file", SafeName(info.Name));
+            file.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue(GuessMime(uploadPath));
+            form.Add(file, "file", SafeName(displayName));
 
             using var request = new HttpRequestMessage(HttpMethod.Post, UploadUrl) { Content = form };
             request.Headers.TryAddWithoutValidation("Authorization", "Bearer " + token);
@@ -114,6 +132,63 @@ public static class FeishuMedia
             return ("", "上传图片出错：" + ex.Message);
         }
     }
+
+    /// <summary>
+    /// 上传前的压缩：BMP 一律转 JPEG；其他格式超过 1.2 MB 或长边超过 2400 也压一遍。
+    /// 返回实际要传的路径，temp 非空表示是临时文件，传完要删。
+    /// </summary>
+    public static string CompressForUpload(string path, out string temp)
+    {
+        temp = "";
+        try
+        {
+            var ext = Path.GetExtension(path).ToLowerInvariant();
+            var info = new FileInfo(path);
+            var needCompress = ext == ".bmp" || ext == ".tif" || ext == ".tiff" || info.Length > 1_200_000;
+            if (!needCompress) return path;
+
+            using var source = new System.Drawing.Bitmap(path);
+            var maxEdge = Math.Max(source.Width, source.Height);
+            var scale = maxEdge > 2400 ? 2400.0 / maxEdge : 1.0;
+            var w = Math.Max(1, (int)(source.Width * scale));
+            var h = Math.Max(1, (int)(source.Height * scale));
+
+            using var canvas = new System.Drawing.Bitmap(w, h);
+            using (var g = System.Drawing.Graphics.FromImage(canvas))
+            {
+                g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+                g.DrawImage(source, 0, 0, w, h);
+            }
+            var dir = Path.Combine(Path.GetTempPath(), "chatsnippet-upload");
+            Directory.CreateDirectory(dir);
+            temp = Path.Combine(dir, "up_" + Guid.NewGuid().ToString("N") + ".jpg");
+            var codec = System.Drawing.Imaging.ImageCodecInfo.GetImageEncoders()
+                .FirstOrDefault(c => c.FormatID == System.Drawing.Imaging.ImageFormat.Jpeg.Guid);
+            if (codec != null)
+            {
+                using var ps = new System.Drawing.Imaging.EncoderParameters(1);
+                ps.Param[0] = new System.Drawing.Imaging.EncoderParameter(System.Drawing.Imaging.Encoder.Quality, 85L);
+                canvas.Save(temp, codec, ps);
+            }
+            else canvas.Save(temp, System.Drawing.Imaging.ImageFormat.Jpeg);
+
+            // 压完反而更大（原图本来就小）就用原图
+            if (new FileInfo(temp).Length >= info.Length)
+            {
+                try { File.Delete(temp); } catch { }
+                temp = "";
+                return path;
+            }
+            return temp;
+        }
+        catch
+        {
+            if (temp.Length > 0) { try { File.Delete(temp); } catch { } }
+            temp = "";
+            return path;
+        }
+    }
+
 
     private static string SafeName(string name)
     {
@@ -226,15 +301,20 @@ public static class FeishuMedia
         }
     }
 
-    /// <summary>把飞书附件（预签名地址）或 data URL 下载/还原到本地 assets，返回本地路径</summary>
-    public static async Task<(string Path, string Error)> DownloadAsync(string url, string assetsDir, string preferredName)
+    /// <summary>
+    /// 把飞书附件（预签名地址）或 data URL 下载/还原到本地 assets，返回本地路径。
+    /// v1.2.56 起带缓存：传 cacheKey（附件的 file_token）时按 key 定名，本地已有同 key 的文件直接复用，不发请求、不重复落盘；
+    /// data URL 没有 key，就按内容哈希定名。
+    /// </summary>
+    public static async Task<(string Path, string Error)> DownloadAsync(string url, string assetsDir, string preferredName, string cacheKey = "")
     {
         if (string.IsNullOrWhiteSpace(url)) return ("", "没有下载地址");
         try
         {
             Directory.CreateDirectory(assetsDir);
             byte[] bytes;
-            if (url.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
+            var isData = url.StartsWith("data:", StringComparison.OrdinalIgnoreCase);
+            if (isData)
             {
                 var comma = url.IndexOf(',');
                 if (comma < 0) return ("", "内嵌图片格式不对");
@@ -244,6 +324,9 @@ public static class FeishuMedia
             }
             else
             {
+                // 有 key 且本地已缓存：直接命中，连请求都不发
+                var cached = CacheHit(assetsDir, cacheKey, preferredName);
+                if (cached.Length > 0) return (cached, "");
                 using var response = await Http.GetAsync(url);
                 if (!response.IsSuccessStatusCode) return ("", $"下载失败：{(int)response.StatusCode}");
                 bytes = await response.Content.ReadAsByteArrayAsync();
@@ -254,9 +337,23 @@ public static class FeishuMedia
             if (name.Length == 0) name = "feishu-img";
             var ext = Path.GetExtension(name);
             if (ext.Length == 0) ext = ".png";
-            var stem = Path.GetFileNameWithoutExtension(name);
-            if (stem.Length > 60) stem = stem[..60];
-            var target = Path.Combine(assetsDir, $"{stem}_{DateTime.Now:yyyyMMddHHmmssfff}{ext}");
+
+            if (isData && cacheKey.Length == 0)
+                cacheKey = "inline" + Convert.ToHexString(SHA256.HashData(bytes), 0, 4).ToLowerInvariant();
+
+            string target;
+            if (cacheKey.Length > 0)
+            {
+                var hit = CacheHit(assetsDir, cacheKey, name);
+                if (hit.Length > 0) return (hit, "");
+                target = Path.Combine(assetsDir, CacheFileName(cacheKey, ext));
+            }
+            else
+            {
+                var stem = Path.GetFileNameWithoutExtension(name);
+                if (stem.Length > 60) stem = stem[..60];
+                target = Path.Combine(assetsDir, $"{stem}_{DateTime.Now:yyyyMMddHHmmssfff}{ext}");
+            }
             await File.WriteAllBytesAsync(target, bytes);
             return (target, "");
         }
@@ -264,5 +361,60 @@ public static class FeishuMedia
         {
             return ("", "下载图片出错：" + ex.Message);
         }
+    }
+
+    /// <summary>缓存文件名：feishu-&lt;key&gt;&lt;扩展名&gt;，同一张图永远同一个名字</summary>
+    private static string CacheFileName(string cacheKey, string ext)
+    {
+        var key = SafeName(cacheKey);
+        if (key.Length > 80) key = key[..80];
+        return "feishu-" + key + ext;
+    }
+
+    /// <summary>缓存命中：同名文件已存在且非空就复用</summary>
+    private static string CacheHit(string assetsDir, string cacheKey, string preferredName)
+    {
+        if (cacheKey.Length == 0) return "";
+        var ext = Path.GetExtension(preferredName);
+        if (ext.Length == 0) ext = ".png";
+        var path = Path.Combine(assetsDir, CacheFileName(cacheKey, ext));
+        try
+        {
+            var fi = new FileInfo(path);
+            if (fi.Exists && fi.Length > 0) return path;
+        }
+        catch { /* 读不到当没缓存 */ }
+        return "";
+    }
+
+    /// <summary>
+    /// 清理 assets 目录里已经没人引用的图片（同步把旧的时间戳命名副本换成缓存命名后会留一堆）。
+    /// keep：所有卡片正文/富文本里还在用的文件名。
+    /// </summary>
+    public static (int Deleted, long FreedBytes) CleanupAssets(string assetsDir, HashSet<string> keep)
+    {
+        var deleted = 0;
+        long freed = 0;
+        try
+        {
+            if (!Directory.Exists(assetsDir)) return (0, 0);
+            foreach (var fi in new DirectoryInfo(assetsDir).EnumerateFiles())
+            {
+                // 只清速卡自己下的图，别碰用户自己放进去的东西
+                var mine = fi.Name.StartsWith("feishu-", StringComparison.OrdinalIgnoreCase)
+                           || fi.Name.StartsWith("inline", StringComparison.OrdinalIgnoreCase);
+                if (!mine || keep.Contains(fi.Name)) continue;
+                try
+                {
+                    var len = fi.Length;
+                    fi.Delete();
+                    deleted++;
+                    freed += len;
+                }
+                catch { /* 被占用就下次再清 */ }
+            }
+        }
+        catch { /* 清理失败不影响同步 */ }
+        return (deleted, freed);
     }
 }
