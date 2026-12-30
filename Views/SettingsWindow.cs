@@ -1121,7 +1121,7 @@ public sealed class SettingsWindow : Window
         page.Children.Add(Section("① 飞书自建应用（应用身份，走 API）"));
         page.Children.Add(credCard);
 
-        // ---- ② 多维表格同步：表格当共享卡片库，两表分流 ----
+        // ---- ② 多维表格同步：表格当共享卡片库，直接读写正式表 ----
         page.Children.Add(Section("② 多维表格同步（多人共用一份卡片库）"));
 
         TextBox MakeSyncBox(string text, string tip) => new()
@@ -1140,9 +1140,7 @@ public sealed class SettingsWindow : Window
         var syncLinkBox = MakeSyncBox("", "粘贴正式表分享链接，会自动拆出 app_token 与 table_id");
         var syncAppBox = MakeSyncBox(_settings.FeishuBitableAppToken, "base 链接里 /base/ 后面那一段");
         var syncTableBox = MakeSyncBox(_settings.FeishuBitableTableId, "正式表 table_id：链接 ?table= 后面那一段");
-        var syncPendingLinkBox = MakeSyncBox("", "粘贴待校验表分享链接，会自动拆出 table_id");
-        var syncPendingBox = MakeSyncBox(_settings.FeishuBitablePendingTableId, "待校验表 table_id：软件上传的卡片先进这张表");
-        var syncInterval = new ComboBox
+       var syncInterval = new ComboBox
         {
             Width = 96,
             Height = 34,
@@ -1187,9 +1185,7 @@ public sealed class SettingsWindow : Window
 
         var syncSummary = new TextBlock
         {
-            Text = _settings.FeishuSingleTable
-                ? "飞书表格当共享卡片库：单表模式下速卡直接读写正式表，新建与改动立即落到表里，没有人工复核这一步。"
-                : "飞书表格当共享卡片库：正式表人工校验后只读，速卡上传先进待校验表等人工合并。",
+            Text = "飞书表格当共享卡片库：速卡直接读写这张正式表，新建与改动立即落到表里，没有人工复核这一步。",
             FontSize = 12,
             Foreground = Brush("#5A6072"),
             TextWrapping = TextWrapping.Wrap,
@@ -1205,27 +1201,7 @@ public sealed class SettingsWindow : Window
         syncHead.Children.Add(handbookBtn);
         syncGrid.Children.Add(syncHead);
 
-        syncGrid.Children.Add(GroupLabel("① 表结构"));
-        var modeTwo = new RadioButton
-        {
-            Content = "两表：正式表 + 待校验表（上传先进待校验表，人工复核后再合并）",
-            FontSize = 12,
-            Foreground = Brush("#303542"),
-            GroupName = "SyncTableMode",
-            IsChecked = !_settings.FeishuSingleTable,
-            Margin = new Thickness(0, 2, 0, 4)
-        };
-        var modeSingle = new RadioButton
-        {
-            Content = "单表：只用正式表（新建与改动直接写入正式表，不做人工复核）",
-            FontSize = 12,
-            Foreground = Brush("#303542"),
-            GroupName = "SyncTableMode",
-            IsChecked = _settings.FeishuSingleTable,
-            Margin = new Thickness(0, 0, 0, 4)
-        };
-        syncGrid.Children.Add(modeTwo);
-        syncGrid.Children.Add(modeSingle);
+        syncGrid.Children.Add(GroupLabel("① 表的位置"));
 
         UIElement Field(string label, UIElement box)
         {
@@ -1235,17 +1211,12 @@ public sealed class SettingsWindow : Window
             return sp;
         }
 
-        syncGrid.Children.Add(GroupLabel("② 表的位置"));
+
         syncGrid.Children.Add(Field("正式表链接（粘贴自动拆填下面两项）", syncLinkBox));
         syncGrid.Children.Add(Field("app_token", syncAppBox));
         syncGrid.Children.Add(Field("正式表 table_id", syncTableBox));
 
-        var pendingFields = new StackPanel();
-        pendingFields.Children.Add(Field("待校验表链接（同一份文档里另一张表）", syncPendingLinkBox));
-        pendingFields.Children.Add(Field("待校验表 table_id", syncPendingBox));
-        syncGrid.Children.Add(pendingFields);
-
-        syncGrid.Children.Add(GroupLabel("③ 同步方式"));
+        syncGrid.Children.Add(GroupLabel("② 同步方式"));
         var syncRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 2, 0, 0) };
         syncRow.Children.Add(syncAuto);
         syncRow.Children.Add(new TextBlock { Text = "   间隔", FontSize = 12, Foreground = Brush("#5A6072"), VerticalAlignment = VerticalAlignment.Center });
@@ -1253,7 +1224,7 @@ public sealed class SettingsWindow : Window
         syncGrid.Children.Add(syncRow);
 
         // ---- 作者签名：新建/编辑卡片时弹窗的默认名字，同步到两张表的「作者」列 ----
-        syncGrid.Children.Add(GroupLabel("④ 作者签名"));
+        syncGrid.Children.Add(GroupLabel("③ 作者签名"));
         syncGrid.Children.Add(new TextBlock
         {
             Text = "填了名字之后，新建/编辑卡片保存时不再弹签名窗，直接按这里的名字签名（想换就改这里）；留空才弹窗问一次，勾「记住」就写进这里。签过名的卡片同步到飞书「作者」列。",
@@ -1270,8 +1241,6 @@ public sealed class SettingsWindow : Window
         {
             _settings.FeishuBitableAppToken = syncAppBox.Text.Trim();
             _settings.FeishuBitableTableId = syncTableBox.Text.Trim();
-            _settings.FeishuBitablePendingTableId = syncPendingBox.Text.Trim();
-            _settings.FeishuTableMode = modeSingle.IsChecked == true ? AppSettings.TableModeSingle : AppSettings.TableModeTwo;
             _settings.FeishuSyncEnabled = syncAuto.IsChecked == true;
             _settings.FeishuSyncMinutes = new[] { 1, 5, 10, 30, 60 }[Math.Max(0, syncInterval.SelectedIndex)];
             // 这一页打开后，签名弹窗可能已经把名字记住了（另一份设置实例写的文件）：
@@ -1288,14 +1257,7 @@ public sealed class SettingsWindow : Window
             if (table.Length > 0) syncTableBox.Text = table;
         };
 
-        syncPendingLinkBox.TextChanged += (_, _) =>
-        {
-            var (app, table) = FeishuBitable.ParseLink(syncPendingLinkBox.Text);
-            if (app.Length > 0 && syncAppBox.Text.Trim().Length == 0) syncAppBox.Text = app;
-            if (table.Length > 0) syncPendingBox.Text = table;
-        };
-
-        var syncActions = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 12, 0, 4) };
+       var syncActions = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 12, 0, 4) };
         var syncBusy = false;
 
         async Task RunAsync(bool testOnly)
@@ -1359,60 +1321,38 @@ public sealed class SettingsWindow : Window
             }
         }
 
-        syncGrid.Children.Add(GroupLabel("⑤ 操作"));
+        syncGrid.Children.Add(GroupLabel("④ 操作"));
         var testButton = OutlineButton("测试连接", () => _ = RunAsync(true));
         var syncButton = PrimaryButton("立即同步", () => _ = RunAsync(false));
         syncButton.Margin = new Thickness(10, 0, 0, 0);
         syncActions.Children.Add(testButton);
         syncActions.Children.Add(syncButton);
-        var uploadAll = OutlineButton("提交全部未上传", () => _ = UploadAllAsync());
+        var uploadAll = OutlineButton("全部写入正式表", () => _ = UploadAllAsync());
         uploadAll.Margin = new Thickness(10, 0, 0, 0);
         syncActions.Children.Add(uploadAll);
-
-        // 表结构切换：单表模式把待校验表两栏收起来，按钮和摘要跟着改口径
-        void ApplyModeUi()
-        {
-            var single = modeSingle.IsChecked == true;
-            pendingFields.Visibility = single ? Visibility.Collapsed : Visibility.Visible;
-            syncSummary.Text = single
-                ? "飞书表格当共享卡片库：单表模式下速卡直接读写正式表，新建与改动立即落到表里，没有人工复核这一步。"
-                : "飞书表格当共享卡片库：正式表人工校验后只读，速卡上传先进待校验表等人工合并。";
-            uploadAll.Content = single ? "全部写入正式表" : "提交全部未上传";
-        }
-        modeTwo.Checked += (_, _) => ApplyModeUi();
-        modeSingle.Checked += (_, _) => ApplyModeUi();
-        ApplyModeUi();
 
         async Task UploadAllAsync()
         {
             SaveSyncConfig();
             if (!_settings.FeishuConnected) { syncStatus.Text = "还没填 App ID / App Secret：填好后把应用加成表格协作者就能上传，不需要扫码。"; return; }
-            if (!_settings.FeishuBitableTwoWayConfigured)
+            if (!_settings.FeishuBitableConfigured)
             {
-                syncStatus.Text = _settings.FeishuSingleTable ? "先填正式表 table_id，才有地方写入。" : "先填待校验表 table_id，才有地方接收上传。";
+                syncStatus.Text = "先填正式表 table_id，才有地方写入。";
                 return;
             }
-            var waiting = _settings.FeishuSingleTable
-                ? _host.Store.Cards.Count(c => !c.SourceId.StartsWith("rec", StringComparison.Ordinal))
-                : _host.Store.Cards.Count(c => !c.SourceId.StartsWith("rec", StringComparison.Ordinal)
-                                                && string.IsNullOrWhiteSpace(c.PendingRecordId));
+            var waiting = _host.Store.Cards.Count(c => !c.SourceId.StartsWith("rec", StringComparison.Ordinal));
             if (waiting == 0)
             {
-                syncStatus.Text = _settings.FeishuSingleTable
-                    ? "本地没有还没写进正式表的卡片。"
-                    : "本地没有待上传的卡片（都在待校验或正式表里了）。";
+                syncStatus.Text = "本地没有还没写进正式表的卡片。";
                 return;
             }
-            var confirm = _settings.FeishuSingleTable
-                ? $"把本地 {Math.Min(waiting, 200)} 张卡片直接写入正式表？\n\n单表模式：每张新建一行、状态「正常」，不经过人工复核。"
-                : $"把本地 {Math.Min(waiting, 200)} 张还没交过的卡片提交到待校验表？\n\n只上传，不动正式表；人工校验后再并入正式表。";
-            if (MessageBox.Show(this, confirm,
-                    _settings.FeishuSingleTable ? "写入正式表" : "批量提交",
+            var confirm = $"把本地 {Math.Min(waiting, 200)} 张卡片直接写入正式表？\n\n每张新建一行、状态「正常」，不经过人工复核。";
+            if (MessageBox.Show(this, confirm, "写入正式表",
                     MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK) return;
 
             syncStatus.Text = "正在提交…";
             var (pushed, failed, total, error) = await FeishuBitable.UploadAllAsync(_settings, _host.Store);
-            var done = _settings.FeishuSingleTable ? $"已写入 {pushed} 张到正式表" : $"已提交 {pushed} 张到待校验表";
+            var done = $"已写入 {pushed} 张到正式表";
             syncStatus.Text = failed == 0
                 ? done + (total >= 200 ? "（单轮上限 200，可再点一次继续）" : "")
                 : $"提交 {pushed} 张成功，{failed} 张失败：{error}";
@@ -1462,7 +1402,7 @@ public sealed class SettingsWindow : Window
             Row("1. 建自建应用", "开发者后台创建「企业自建应用」，拿到 App ID / App Secret 填到上面", Badge("一次性")),
             Row("2. 开权限（应用身份）", "读记录 base:record:read、读字段 base:field:read、改字段 base:field:update、写记录 base:record:create/update、传图下载 docs:document.media:upload/download", Badge("按需增加")),
             Row("3. 把应用加成表格协作者", "打开多维表格 → 右上「···」→「更多」→「添加文档应用」→ 选应用 → 权限「可编辑」", Badge("必须做")),
-            Row("4. 填表的位置", "上面「多维表格同步」里粘正式表链接（两表模式再加待校验表），点「测试连接」", Badge("约 30 秒"))));
+            Row("4. 填表的位置", "上面「多维表格同步」里粘正式表链接，点「测试连接」", Badge("约 30 秒"))));
 
         var footer = new TextBlock
         {
@@ -1491,9 +1431,7 @@ public sealed class SettingsWindow : Window
         var last = _settings.FeishuLastSyncAt > 0
             ? DateTimeOffset.FromUnixTimeMilliseconds(_settings.FeishuLastSyncAt).ToLocalTime().ToString("MM-dd HH:mm")
             : "尚未同步";
-        var mode = _settings.FeishuSingleTable
-            ? "单表模式，直接读写正式表"
-            : _settings.FeishuBitableTwoWayConfigured ? "两表分工已就绪" : "待校验表未填，只能从正式表下拉";
+        var mode = _settings.FeishuBitableConfigured ? "正式表已就绪，直接读写" : "正式表位置还没填全";
         return $"上次同步：{last}；{mode}；{(_settings.FeishuSyncEnabled ? "定时同步已开启" : "仅手动同步")}";
     }
 
@@ -1509,7 +1447,7 @@ public sealed class SettingsWindow : Window
         if (!_settings.FeishuConnected) return "未填应用凭证：把自建应用的 App ID / App Secret 填在这里就能用，不用扫码，也不用回调地址。";
         var table = !_settings.FeishuBitableConfigured
             ? "表格位置还没填全，先去上面「多维表格同步」贴链接"
-            : _settings.FeishuSingleTable ? "正式表位置已填（单表模式）" : "两张表的 app_token / table_id 已填";
+            : "正式表位置已填，新建与改动直接写进这张表";
         return $"应用身份：{_settings.FeishuAppId}；{table}。token 每次由 App ID / Secret 现换，本机不存授权码。";
     }
 
