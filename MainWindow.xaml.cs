@@ -130,6 +130,43 @@ public partial class MainWindow : Window
         _panel?.ShowSyncPending(pending);
     }
 
+    /// <summary>
+    /// 批量上传：把本地还没进正式表的卡片一次写入正式表（首页按钮与设置页按钮共用这一份实现）。
+    /// 返回给用户看的结果文案；用户点了取消就返回空串。
+    /// </summary>
+    internal async Task<string> UploadAllToFeishuAsync(bool autoConfirm = false)
+    {
+        if (!_settings.FeishuConnected)
+            return "还没填 App ID / App Secret：填好后把应用加成表格协作者就能上传，不需要扫码。";
+        if (!_settings.FeishuBitableConfigured)
+            return "先填正式表 table_id，才有地方写入。";
+        var waiting = _store.Cards.Count(c => !c.SourceId.StartsWith("rec", StringComparison.Ordinal));
+        if (waiting == 0) return "本地没有还没写进正式表的卡片。";
+        var confirm = $"把本地 {Math.Min(waiting, 200)} 张卡片直接写入正式表？\n\n每张新建一行、状态「正常」，不经过人工复核。";
+        if (!autoConfirm && MessageBox.Show(confirm, "写入正式表", MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK)
+            return "";
+        _panel?.SetSyncBusy(true, "正在批量上传…");
+        try
+        {
+            var (pushed, failed, total, error) = await Services.FeishuBitable.UploadAllAsync(_settings, _store);
+            var done = $"已写入 {pushed} 张到正式表";
+            App.Log("面板批量上传：" + done + (failed > 0 ? $"，{failed} 张失败：{error}" : ""));
+            RefreshCardsQuiet();
+            return failed == 0
+                ? done + (total >= 200 ? "（单轮上限 200，可再点一次继续）" : "")
+                : $"提交 {pushed} 张成功，{failed} 张失败：{error}";
+        }
+        catch (Exception ex)
+        {
+            App.Log("面板批量上传异常：" + ex);
+            return "上传失败：" + ex.Message;
+        }
+        finally
+        {
+            _panel?.SetSyncBusy(false);
+        }
+    }
+
     /// <summary>执行一次完整同步（用户确认要全量落地时用）；quiet=true 只留日志</summary>
     internal async Task RunFeishuSyncAsync(bool quiet)
     {
