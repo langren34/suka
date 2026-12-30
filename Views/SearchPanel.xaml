@@ -812,8 +812,10 @@
                                                                 <TextBlock Text="{Binding AuthorTag}" FontSize="10.5" Foreground="#53389E"
                                                                            MaxWidth="140" TextTrimming="CharacterEllipsis" />
                                                             </Border>
-                                                            <TextBlock Grid.Column="2" Text="{Binding RelativeTime}" FontSize="10.5"
+                                                            <TextBlock Grid.Column="2" Text="{Binding TimeText}" FontSize="10.5"
                                                                        Foreground="{StaticResource WinTextTertiary}" VerticalAlignment="Center"
+                                                                       TextTrimming="CharacterEllipsis"
+                                                                       ToolTip="{Binding ExactTimeTip}"
                                                                        Margin="6,0,2,0" />
                                                             <Button Grid.Column="3" Click="Star_Click" Focusable="False" Cursor="Hand"
                                                                     Background="Transparent" BorderThickness="0" Padding="2,0"
@@ -1023,8 +1025,10 @@
                                                             Visibility="{Binding Pinned, Converter={StaticResource BoolToVis}}">
                                                         <TextBlock Text="置顶" FontSize="10" Foreground="#96631A" />
                                                     </Border>
-                                                    <TextBlock Grid.Column="3" Text="{Binding RelativeTime}" FontSize="10.5"
+                                                    <TextBlock Grid.Column="3" Text="{Binding TimeText}" FontSize="10.5"
                                                                Foreground="{StaticResource WinTextTertiary}"
+                                                               TextTrimming="CharacterEllipsis"
+                                                               ToolTip="{Binding ExactTimeTip}"
                                                                VerticalAlignment="Center" />
                                                 </Grid>
                                                 </Border>
