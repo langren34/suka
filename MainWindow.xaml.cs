@@ -132,8 +132,8 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// 批量上传：把本地还没进正式表的卡片一次写入正式表（首页按钮与设置页按钮共用这一份实现）。
-    /// 返回给用户看的结果文案；用户点了取消就返回空串。
+    /// 批量上传：表里没有的新卡写一行，本地改过、表里还是旧版本的卡覆盖同一行
+    /// （首页按钮与设置页按钮共用这一份实现）。返回给用户看的结果文案；用户点了取消就返回空串。
     /// </summary>
     internal async Task<string> UploadAllToFeishuAsync(bool autoConfirm = false)
     {
@@ -141,33 +141,43 @@ public partial class MainWindow : Window
             return "还没填 App ID / App Secret：填好后把应用加成表格协作者就能上传，不需要扫码。";
         if (!_settings.FeishuBitableConfigured)
             return "先填正式表 table_id，才有地方写入。";
-        // 待上传数不能只看本地记录号：表被清空/删行后本地还记着老记录号，会算成 0、点上去像没反应
-        int waiting;
+        // 待上传数不能只看本地记录号：表被清空/删行后本地还记着老记录号，会算成 0、点上去像没反应；
+        // 本地改过内容但表里还是旧版本，也要算进来（否则改完卡片点批量上传同样没反应）
+        int newCount, changedCount;
         _panel?.SetSyncBusy(true, "正在核对正式表…");
         try
         {
-            var (count, waitError) = await Services.FeishuBitable.CountUnsentAsync(_settings, _store);
+            var (n, c, waitError) = await Services.FeishuBitable.CountPendingAsync(_settings, _store);
             if (waitError.Length > 0) return "上传前先核对表里的内容：" + waitError;
-            waiting = count;
+            newCount = n;
+            changedCount = c;
         }
         finally
         {
             _panel?.SetSyncBusy(false);
         }
-        if (waiting == 0) return "正式表里已经有这些卡（按记录号或卡片码对上了），没有待上传的。";
-        var confirm = $"把本地 {Math.Min(waiting, 200)} 张卡片直接写入正式表？\n\n每张新建一行、状态「正常」，不经过人工复核。";
+        if (newCount + changedCount == 0)
+            return "正式表和本地一致（记录号/卡片码对上了，内容也没比表里新），没有要上传的。";
+        var parts = new List<string>();
+        if (newCount > 0) parts.Add($"{newCount} 张新卡（新建一行、状态「正常」）");
+        if (changedCount > 0) parts.Add($"{changedCount} 张改过的卡（覆盖表里同卡片码那一行）");
+        var confirm = $"把本地 {Math.Min(newCount + changedCount, 200)} 张写入正式表？\n\n"
+                      + string.Join("\n", parts) + "\n\n直接写入，不经过人工复核。";
         if (!autoConfirm && MessageBox.Show(confirm, "写入正式表", MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK)
             return "";
         _panel?.SetSyncBusy(true, "正在批量上传…");
         try
         {
-            var (pushed, failed, total, error) = await Services.FeishuBitable.UploadAllAsync(_settings, _store);
-            var done = $"已写入 {pushed} 张到正式表";
+            var (created, updated, failed, total, error) = await Services.FeishuBitable.UploadAllAsync(_settings, _store);
+            var doneParts = new List<string>();
+            if (created > 0) doneParts.Add($"新建 {created} 张");
+            if (updated > 0) doneParts.Add($"覆盖 {updated} 张已改动的");
+            var done = doneParts.Count > 0 ? "已写入正式表：" + string.Join("，", doneParts) : "没有写入任何卡片";
             App.Log("面板批量上传：" + done + (failed > 0 ? $"，{failed} 张失败：{error}" : ""));
             RefreshCardsQuiet();
             return failed == 0
                 ? done + (total >= 200 ? "（单轮上限 200，可再点一次继续）" : "")
-                : $"提交 {pushed} 张成功，{failed} 张失败：{error}";
+                : $"提交 {created + updated} 张成功，{failed} 张失败：{error}";
         }
         catch (Exception ex)
         {
