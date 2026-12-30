@@ -84,17 +84,27 @@ public partial class SearchPanel : Window
     }
 
     /// <summary>
-    /// 按列表实际宽度决定卡片宽：能排几列就按几列均分（列间距 12），单列时最多 460，
-    /// 不写死 292，也不让一张卡横贯整个宽面板。宽度写进 ListBox.Tag，模板里绑过去。
+    /// 按列表实际宽度决定卡片宽：能排两列就两列均分，排不下就一列。
+    /// 每张卡自己带 12px 右外边距（模板里写死），所以「能放几列」要按 Width+12 算，
+    /// 否则算出来的宽度多出 12px，两列挤成一列、单列也会横向溢出被裁掉右边一截。
+    /// 宽度写进 ListBox.Tag，模板里绑过去。
     /// </summary>
     private static void UpdateListCardWidth(ListBox list)
     {
         var avail = list.ActualWidth;
-        if (avail < 200) return;
-        const double gap = 12;
-        var cols = Math.Max(1, (int)Math.Floor((avail + gap) / (292 + gap)));
-        var w = Math.Floor((avail - gap * (cols - 1)) / cols) - 1; // 减 1px，免得四舍五入刚好挤掉一列
-        w = Math.Clamp(w, 240, 460);
+        if (avail < 180) return;
+        const double gap = 12;   // 卡片自身右外边距，也是列间距
+        const double minCol = 240;
+        double w;
+        var cols = Math.Min(2, Math.Max(1, (int)Math.Floor((avail + gap) / (minCol + gap))));
+        if (cols == 2 && Math.Floor(avail / 2) - gap - 1 < minCol)
+        {
+            // 两列时每列不到 240：说明宽度只够一列，别硬塞
+            cols = 1;
+        }
+        w = Math.Floor(avail / cols) - gap - 1;
+        if (w > 460) w = 460;                    // 单列也不横贯整个宽面板
+        if (w < 160) w = 160;                    // 极窄兜底，至少还能看清标题
         if (list.Tag is double old && Math.Abs(old - w) < 1) return;
         list.Tag = w;
     }
@@ -131,6 +141,13 @@ public partial class SearchPanel : Window
     private bool _navCollapsed;
     private double _navWidth = 184;
 
+    /// <summary>收起导航前的窗口宽度：展开时按这个加回来，保证卡片区宽度前后一致</summary>
+    private double _windowWidthWithNav;
+
+    private const double WindowMinWidthExpanded = 560;
+    private const double WindowMinWidthCollapsed = 380;
+    private const double WindowMaxWidth = 940;
+
     /// <summary>自测用：当前是否收起了分类导航</summary>
     internal bool NavCollapsedForTest => _navCollapsed;
 
@@ -140,19 +157,32 @@ public partial class SearchPanel : Window
     /// <summary>自测用：折叠后那个「展开导航」按钮是否露出</summary>
     internal bool NavOpenVisibleForTest => NavOpenBtn.Visibility == Visibility.Visible;
 
+    /// <summary>自测用：卡片列表实际可用宽度 / 当前算出的卡片宽 / 实际排出来的列数</summary>
+    internal double ListWidthForTest => CardsList.ActualWidth;
+    internal double ListCardWidthForTest => CardsList.Tag is double d ? d : 0;
+    internal int ListCardColsForTest => ListCardWidthForTest > 0
+        ? Math.Max(1, (int)Math.Floor((CardsList.ActualWidth + 12) / (ListCardWidthForTest + 12)))
+        : 0;
+
     /// <summary>启动时按设置恢复：上次收着就继续收着，展开宽度用上次拖出来的</summary>
     internal void RestoreNavState(AppSettings s)
     {
         if (s.NavWidth >= 130 && s.NavWidth <= 300) _navWidth = s.NavWidth;
-        ApplyNavCollapsed(s.NavCollapsed, save: false);
+        ApplyNavCollapsed(s.NavCollapsed, save: false, resizeWindow: false);
     }
 
     /// <summary>
-    /// 收起 / 展开左侧分类导航：收起时导航列与分隔条一起压成 0，列表区自动占满整行；
+    /// 收起 / 展开左侧分类导航。
+    /// 收起时导航列与分隔条一起压成 0，并且**把窗口本身做窄同样多**（右边界不动），
+    /// 这样「收起导航」等于少占一块屏幕，而不是把空出来的宽度让卡片撑开；
+    /// 展开时再把那段宽度加回来，卡片区宽度前后一致，不会一会裁切一会变宽。
     /// 收起后搜索框最左边会露出一个「展开导航」按钮，不至于把人关在里面。
     /// </summary>
-    internal void ApplyNavCollapsed(bool collapsed, bool save = true)
+    /// <param name="resizeWindow">启动恢复设置时传 false：那时窗口还没显示，不动位置与宽度</param>
+    internal void ApplyNavCollapsed(bool collapsed, bool save = true, bool resizeWindow = true)
     {
+        var wasCollapsed = _navCollapsed;
+        var navSpan = (NavCol.ActualWidth >= 130 ? NavCol.ActualWidth : _navWidth) + 8; // 导航列 + 分隔条
         _navCollapsed = collapsed;
         if (collapsed)
         {
@@ -163,6 +193,8 @@ public partial class SearchPanel : Window
             NavPane.Visibility = Visibility.Collapsed;
             NavSplitter.Visibility = Visibility.Collapsed;
             NavOpenBtn.Visibility = Visibility.Visible;
+            ListCol.MinWidth = 220;               // 放宽卡片区下限，窗口才收得下去
+            MinWidth = WindowMinWidthCollapsed;
         }
         else
         {
@@ -172,13 +204,44 @@ public partial class SearchPanel : Window
             NavPane.Visibility = Visibility.Visible;
             NavSplitter.Visibility = Visibility.Visible;
             NavOpenBtn.Visibility = Visibility.Collapsed;
+            ListCol.MinWidth = 308;
+            MinWidth = WindowMinWidthExpanded;
         }
+
+        // 窗口跟着收 / 放：右边界钉住不动，看起来是「左栏去哪儿了」，而不是整块面板乱跳
+        if (resizeWindow && IsLoaded && wasCollapsed != collapsed)
+            ResizeWindowForNav(collapsed, navSpan);
+
         if (save && Host?.Settings is { } st)
         {
             st.NavCollapsed = collapsed;
             st.NavWidth = _navWidth;
             st.Save();
         }
+    }
+
+    /// <summary>收起导航同时把窗口做窄 navSpan；展开时加回去。窗口左右边界按屏幕可用区夹住</summary>
+    private void ResizeWindowForNav(bool collapsed, double navSpan)
+    {
+        var cur = Width > 0 ? Width : ActualWidth;
+        if (cur <= 0) return;
+        double target;
+        if (collapsed)
+        {
+            _windowWidthWithNav = cur;
+            target = Math.Max(WindowMinWidthCollapsed, cur - navSpan);
+        }
+        else
+        {
+            var basis = _windowWidthWithNav > 0 ? Math.Max(cur, _windowWidthWithNav) : cur;
+            target = Math.Min(WindowMaxWidth, basis + navSpan);
+        }
+        if (Math.Abs(target - cur) < 1) return;
+        var wa = SystemParameters.WorkArea;
+        var left = Left + (cur - target);     // 右边界不动
+        if (left < wa.Left) left = wa.Left;   // 挤到屏幕左边缘就停下，不往外跑
+        Left = left;
+        Width = target;
     }
 
     private void NavToggle_Click(object sender, RoutedEventArgs e)
