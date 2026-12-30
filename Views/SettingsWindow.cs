@@ -1337,7 +1337,7 @@ public sealed class SettingsWindow : Window
         {
             SaveSyncConfig();
             // v1.2.59 起与首页「批量上传」按钮共用同一份实现（确认框、忙碌状态、结果文案都在 MainWindow 里）
-            syncStatus.Text = "正在检查本地待上传的卡片…";
+            syncStatus.Text = "正在核对正式表与本地卡片…";
             var text = await _host.UploadAllToFeishuAsync();
             syncStatus.Text = text.Length > 0 ? text : "已取消，没有写入。";
             if (text.Length > 0) _host.RefreshCards();
