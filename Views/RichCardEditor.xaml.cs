@@ -924,7 +924,7 @@ public partial class RichCardEditor : Window
         return true;
     }
 
-    /// <summary>上传：先保存当前编辑内容，再把这单张卡提交到飞书待校验表</summary>
+    /// <summary>上传：先保存当前编辑内容，再把这张卡直接写入飞书正式表</summary>
     private async void Upload_Click(object sender, RoutedEventArgs e)
     {
         if (!SaveCard()) return;
