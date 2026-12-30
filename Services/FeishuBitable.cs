@@ -1550,7 +1550,7 @@ public static class FeishuBitable
     }
 
     private static string TableLinkHelp() =>
-        "表格地址形如 https://xxx.feishu.cn/base/bascnXXXXXXXXXX01?table=tblXXXXXXXXXXXX01 ：base/ 后面那段是 app_token，table= 后面那段是 table_id。"
+        "表格地址形如 https://xxx.feishu.cn/base/bascnXXXX…?table=tblXXXX… ：base/ 后面那段是 app_token，table= 后面那段是 table_id。"
         + "两段必须来自同一张多维表格；正式表、待校验表各点开自己的页签，分别复制带 table= 的完整地址粘进去。";
 
     private static string TablePermHelp() =>
@@ -1784,17 +1784,11 @@ public static class FeishuBitable
             return r;
         }
 
-        // ④ 待校验表（单表模式没有这一步，直接标成跳过）
+        // ③ 待校验表（v1.2.57 起没有这张表，单表模式不再列出这一步）
         DiagTable? pen = null;
         if (settings.FeishuSingleTable)
         {
-            r.Steps.Add(new DiagStep
-            {
-                Ok = true,
-                Title = "③ 待校验表",
-                Detail = "单表模式：只用正式表，新建与改动直接写进正式表，不需要待校验表",
-                Badge = "跳过"
-            });
+            // 什么都不加：测试连接只报 ① 密钥 → ② 正式表 → ③ 字段核对
         }
         else if (pending.Length == 0)
         {
@@ -1856,7 +1850,7 @@ public static class FeishuBitable
             r.Steps.Add(new DiagStep
             {
                 Ok = false,
-                Title = "④ 字段核对",
+                Title = "③ 字段核对",
                 Detail = "读不到字段列表：" + unreadable[0].Error,
                 Badge = "缺 base:field:read"
             });
@@ -1891,7 +1885,7 @@ public static class FeishuBitable
             r.Steps.Add(new DiagStep
             {
                 Ok = false,
-                Title = "④ 字段核对",
+                Title = "③ 字段核对",
                 Detail = bits.Count > 0 ? string.Join("；", bits) : "",
                 Badge = "列不齐"
             });
@@ -1905,7 +1899,7 @@ public static class FeishuBitable
         r.Steps.Add(new DiagStep
         {
             Ok = true,
-            Title = "④ 字段核对",
+            Title = "③ 字段核对",
             Detail = "标准 " + SpecFields.Length + " 列都在，类型也对"
                      + (r.Tables.Count > 1 ? "；两张表列名一致" : ""),
             Badge = "通过"
