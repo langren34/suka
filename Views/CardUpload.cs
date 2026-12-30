@@ -4,7 +4,7 @@ using ChatSnippet.Services;
 namespace ChatSnippet.Views;
 
 /// <summary>
-/// 卡片编辑器里的「上传」动作：两表模式提交到待校验表等人工审核；单表模式直接写进正式表。
+/// 卡片编辑器里的「上传」动作：把这张卡直接写进飞书正式表（v1.2.57 起没有人工复核这一步）。
 /// </summary>
 internal static class CardUpload
 {
@@ -19,9 +19,7 @@ internal static class CardUpload
         }
         if (!settings.FeishuBitableTwoWayConfigured)
         {
-            MessageBox.Show(owner, settings.FeishuSingleTable
-                    ? "还没有填正式表 table_id：设置 → 连接器 → 多维表格同步。"
-                    : "还没有填待校验表 table_id：设置 → 连接器 → 多维表格同步。",
+            MessageBox.Show(owner, "还没有填正式表 table_id：设置 → 连接器 → 多维表格同步。",
                 "无法上传", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
