@@ -905,8 +905,11 @@ public static class FeishuBitable
     /// 拉正式表算差量，不落地：手动同步拿这份清单给预览窗口勾选。
     /// v1.2.56 改成两遍：第一遍只读字段算「要不要」（标题/正文/更新时间/状态，纯本地计算），
     /// 第二遍只为真要落地的条目下载图片、重建富文本——内容没变的行不再白下 12 MB 图片。
+    /// v1.2.58 起 checkOnly=true 时只做第一遍：定时检查只要知道「有没有更新」，
+    /// 不下图片、不重建富文本（条目里的 Blocks/RichXaml 为空，只用于判断条数）。
     /// </summary>
-    public static async Task<(List<ChangeItem> Items, int Scanned, string Error)> FetchAsync(AppSettings settings, CardStore store)
+    public static async Task<(List<ChangeItem> Items, int Scanned, string Error)> FetchAsync(
+        AppSettings settings, CardStore store, bool checkOnly = false)
     {
         var changes = new List<ChangeItem>();
         LastImageWarning = "";
@@ -1003,7 +1006,8 @@ public static class FeishuBitable
         }
 
         // ===== 第二遍：只为待落地的条目取图（4 路并发），再重建富文本 =====
-        if (pending.Count > 0) await FillMediaAsync(pending, token);
+        // 只是「到点查一下有没有更新」时跳过这一步：不下图片，条目里的 Blocks 为空，只用来计数
+        if (pending.Count > 0 && !checkOnly) await FillMediaAsync(pending, token);
         foreach (var p in pending) changes.Add(p.Item);
 
         if (oddStates.Count > 0)
