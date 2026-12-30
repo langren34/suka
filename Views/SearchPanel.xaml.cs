@@ -572,7 +572,8 @@ public partial class SearchPanel : Window
         _syncBusyShown = busy;
         SyncBtn.Tag = busy ? "busy" : (_syncPending ? "pending" : null);
         SyncBtn.IsEnabled = !busy;
-        SyncBtn.Cursor = busy ? System.Windows.Input.Cursors.AppStarting : System.Windows.Input.Cursors.Hand;
+        UploadBtn.IsEnabled = !busy;
+        UploadBtn.Cursor = busy ? System.Windows.Input.Cursors.AppStarting : System.Windows.Input.Cursors.Hand;
         SyncBusyText.Text = string.IsNullOrWhiteSpace(text) ? "正在同步中" : text;
         SyncBusyHint.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
         KbdHint.Visibility = busy ? Visibility.Collapsed : Visibility.Visible;
@@ -593,6 +594,31 @@ public partial class SearchPanel : Window
             _syncBusySpin?.Stop(SyncBusyHint);
         }
         ApplySyncVisual();
+    }
+
+    /// <summary>面板右上角的「批量上传」：把本地还没进正式表的卡片一次写进飞书（确认框在 MainWindow 里）</summary>
+    private async void UploadAll_Click(object sender, RoutedEventArgs e) => await RunUploadAsync();
+
+    /// <summary>批量上传的实际流程；自测也从这里进，走的就是按钮那条路</summary>
+    internal async Task RunUploadAsync()
+    {
+        if (_syncNowBusy) return;
+        _syncNowBusy = true;
+        try
+        {
+            var text = await Host.UploadAllToFeishuAsync();
+            if (text.Length > 0) ShowToast(text);
+            RefreshCards();
+        }
+        catch (Exception ex)
+        {
+            App.Log("面板批量上传点错：" + ex);
+            ShowToast("上传失败：" + ex.Message);
+        }
+        finally
+        {
+            _syncNowBusy = false;
+        }
     }
 
     private async void SyncNow_Click(object sender, RoutedEventArgs e)
@@ -630,9 +656,13 @@ public partial class SearchPanel : Window
     private void UpdateSyncTooltip()
     {
         var settings = Host.Settings;
-        SyncBtn.Visibility = settings.FeishuConnected && settings.FeishuBitableConfigured
-            ? Visibility.Visible
-            : Visibility.Collapsed;
+        var ready = settings.FeishuConnected && settings.FeishuBitableConfigured;
+        SyncBtn.Visibility = ready ? Visibility.Visible : Visibility.Collapsed;
+        UploadBtn.Visibility = ready ? Visibility.Visible : Visibility.Collapsed;
+        var waiting = Host.Store.Cards.Count(c => !c.SourceId.StartsWith("rec", StringComparison.Ordinal));
+        UploadBtn.ToolTip = waiting > 0
+            ? $"批量上传：把本地 {Math.Min(waiting, 200)} 张还没进正式表的卡片一次写入飞书正式表"
+            : "批量上传：本地卡片都已在正式表里，没有待上传的";
         var tail = settings.FeishuLastSyncAt > 0
             ? "上次同步：" + DateTimeOffset.FromUnixTimeMilliseconds(settings.FeishuLastSyncAt).LocalDateTime.ToString("MM-dd HH:mm")
             : "还没同步过";
