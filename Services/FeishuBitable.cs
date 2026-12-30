@@ -416,6 +416,64 @@ public static class FeishuBitable
         return (created, "", false);
     }
 
+    /// <summary>
+    /// 「更新时间」列的显示精度：飞书日期列有自带的显示格式，早先建列的表可能只显示到日，
+    /// 表里看着谁都一样，同一天多人改动就分不出先后。这里在不缺列的前提下把格式补到「年月日 时:分」。
+    /// 列不存在 / 读不到字段 / 没有字段改权限，一律静默跳过，不算错误。
+    /// </summary>
+    public static async Task<(bool Changed, string Note, string Error)> AlignTimeFormatAsync(
+        AppSettings settings, string token, string tableId)
+    {
+        var app = settings.FeishuBitableAppToken.Trim();
+        var table = (tableId ?? "").Trim();
+        if (app.Length == 0 || table.Length == 0) return (false, "", "");
+
+        const string want = "yyyy/MM/dd HH:mm";
+        var (doc, _) = await CallAsync(HttpMethod.Get, $"{Api}{app}/tables/{table}/fields?page_size=100", token, null);
+        if (doc == null) return (false, "", "");
+
+        var fieldId = "";
+        var current = "";
+        using (doc)
+        {
+            if (!doc.RootElement.TryGetProperty("data", out var data)
+                || !data.TryGetProperty("items", out var items) || items.ValueKind != JsonValueKind.Array)
+                return (false, "", "");
+            foreach (var it in items.EnumerateArray())
+            {
+                if (!it.TryGetProperty("field_name", out var fn) || fn.ValueKind != JsonValueKind.String) continue;
+                if (fn.GetString() != FTime) continue;
+                fieldId = it.TryGetProperty("field_id", out var fid) && fid.ValueKind == JsonValueKind.String
+                    ? fid.GetString() ?? "" : "";
+                if (it.TryGetProperty("property", out var prop) && prop.ValueKind == JsonValueKind.Object
+                    && prop.TryGetProperty("date_formatter", out var df) && df.ValueKind == JsonValueKind.String)
+                    current = df.GetString() ?? "";
+                break;
+            }
+        }
+        if (fieldId.Length == 0) return (false, "", "");
+        if (current.Contains('H')) return (false, "", "");   // 已经带时分，不动
+
+        var body = JsonSerializer.Serialize(new Dictionary<string, object>
+        {
+            ["field_name"] = FTime,
+            ["type"] = 5,
+            ["property"] = new Dictionary<string, object> { ["date_formatter"] = want, ["auto_fill"] = false }
+        });
+        var (pdoc, perror) = await CallAsync(HttpMethod.Put, $"{Api}{app}/tables/{table}/fields/{fieldId}", token, body);
+        if (pdoc == null)
+        {
+            // 提交内容与现状一致时飞书回 DataNotChange，按「本来就对」处理
+            if (perror.Contains("DataNotChange", StringComparison.OrdinalIgnoreCase)
+                || perror.Contains("1254606", StringComparison.Ordinal))
+                return (false, "", "");
+            if (IsPermissionCode(_lastErrorCode)) return (false, "", "");
+            return (false, "", $"「更新时间」改成显示到分钟失败：{perror}");
+        }
+        pdoc.Dispose();
+        return (true, $"「更新时间」列已改为显示到分钟（{want}）", "");
+    }
+
     /// <summary>最近一次 CallAsync 的业务错误码/文案，供上层判断「已存在」这类可忽略的失败</summary>
     private static int _lastErrorCode;
     private static string _lastErrorMessage = "";
@@ -588,6 +646,11 @@ public static class FeishuBitable
             if (pNote.Length > 0) alignNotes.Add("待校验表" + pNote);
             else if (pErr.Length > 0) alignNotes.Add("待校验表" + pErr);
         }
+
+        // 顺便把「更新时间」列的显示精度补到分钟：只显示到日的表，同一天多人改动看不出先后
+        var (_, timeNote, timeErr) = await AlignTimeFormatAsync(settings, token, table);
+        if (timeNote.Length > 0) alignNotes.Add("正式表" + timeNote);
+        else if (timeErr.Length > 0) warnings.Add(timeErr);
 
         var notes = new List<string>();
         if (patches.Count > 0) notes.Add("已" + string.Join("；", patches));
@@ -1512,6 +1575,8 @@ public static class FeishuBitable
         public List<string> Extra { get; set; } = new();
         public List<string> WrongType { get; set; } = new();
         public List<string> StateNotes { get; set; } = new();
+        /// <summary>「更新时间」列的显示格式提示（只到日就说明表里看不出时分）</summary>
+        public string TimeNote { get; set; } = "";
     }
 
     public sealed class DiagReport
@@ -1545,6 +1610,7 @@ public static class FeishuBitable
                 if (t.WrongType.Count > 0) sb.AppendLine("  类型不对：" + string.Join("、", t.WrongType));
                 if (t.Extra.Count > 0) sb.AppendLine("  多余（速卡不用）：" + string.Join("、", t.Extra));
                 foreach (var n in t.StateNotes) sb.AppendLine("  状态列：" + n);
+                if (t.TimeNote.Length > 0) sb.AppendLine("  更新时间：" + t.TimeNote);
             }
             foreach (var n in CrossNotes) sb.AppendLine("× " + n);
             sb.AppendLine("标准 " + SpecFields.Length + " 列："
@@ -1554,7 +1620,7 @@ public static class FeishuBitable
     }
 
     private static string TableLinkHelp() =>
-        "表格地址形如 https://xxx.feishu.cn/base/bascnXXXX…?table=tblXXXX… ：base/ 后面那段是 app_token，table= 后面那段是 table_id。"
+        "表格地址形如 https://example.feishu.cn/base/bascn…?table=tblXXXX… ：base/ 后面那段是 app_token，table= 后面那段是 table_id。"
         + "两段必须来自同一张多维表格；正式表、待校验表各点开自己的页签，分别复制带 table= 的完整地址粘进去。";
 
     private static string TablePermHelp() =>
@@ -1617,6 +1683,7 @@ public static class FeishuBitable
         t.FieldsRead = true;
         var types = new Dictionary<string, int>(StringComparer.Ordinal);
         var stateNames = new List<string>();
+        var timeFormatter = "";
         try
         {
             if (fieldsDoc.RootElement.TryGetProperty("data", out var data)
@@ -1641,6 +1708,13 @@ public static class FeishuBitable
                             if (o.TryGetProperty("name", out var on) && on.ValueKind == JsonValueKind.String)
                                 stateNames.Add(on.GetString() ?? "");
                     }
+                    if (name == FTime
+                        && item.TryGetProperty("property", out var tprop)
+                        && tprop.ValueKind == JsonValueKind.Object
+                        && tprop.TryGetProperty("date_formatter", out var dfmt) && dfmt.ValueKind == JsonValueKind.String)
+                    {
+                        timeFormatter = dfmt.GetString() ?? "";
+                    }
                 }
             }
         }
@@ -1650,6 +1724,11 @@ public static class FeishuBitable
         }
 
         t.Columns = t.Names.Count;
+        // 更新时间能不能看出「几点几分」，取决于这一列的显示格式（跟数据本身精度无关，数据一直是毫秒时间戳）
+        if (!types.ContainsKey(FTime)) t.TimeNote = "";
+        else if (timeFormatter.Length == 0) t.TimeNote = "读不到显示格式，不影响同步";
+        else if (timeFormatter.Contains('H')) t.TimeNote = timeFormatter + "（到分钟，正常）";
+        else t.TimeNote = "只显示到日（" + timeFormatter + "），同步时会自动补成 yyyy/MM/dd HH:mm";
         foreach (var spec in SpecFields)
         {
             if (!types.TryGetValue(spec.Name, out var actual)) t.Missing.Add(spec.Name);
