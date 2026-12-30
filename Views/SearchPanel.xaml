@@ -562,7 +562,7 @@
 
                             <Button x:Name="SyncBtn" Grid.Column="1" Margin="0,0,8,0" VerticalAlignment="Stretch"
                                     Width="44" Cursor="Hand" Visibility="Collapsed"
-                                    ToolTip="与飞书多维表格同步（未开自动同步时会先弹预览勾选）"
+                                    ToolTip="与飞书多维表格同步：先弹预览清单，勾选要同步的条目"
                                     Background="White" BorderBrush="#29000000" BorderThickness="1" Click="SyncNow_Click">
                                 <Button.Resources>
                                     <Storyboard x:Key="SyncSpin" RepeatBehavior="Forever">
@@ -573,17 +573,23 @@
                                 </Button.Resources>
                                 <Button.Template>
                                     <ControlTemplate TargetType="Button">
-                                        <Border x:Name="Bd" Background="{TemplateBinding Background}"
-                                                BorderBrush="{TemplateBinding BorderBrush}"
-                                                BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="4">
-                                            <TextBlock x:Name="Ico" Text="&#xE895;" FontFamily="Segoe Fluent Icons" FontSize="14"
-                                                       Foreground="#5F5F5F" RenderTransformOrigin="0.5,0.5"
-                                                       HorizontalAlignment="Center" VerticalAlignment="Center">
-                                                <TextBlock.RenderTransform>
-                                                    <RotateTransform Angle="0" />
-                                                </TextBlock.RenderTransform>
-                                            </TextBlock>
-                                        </Border>
+                                        <Grid>
+                                            <Border x:Name="Bd" Background="{TemplateBinding Background}"
+                                                    BorderBrush="{TemplateBinding BorderBrush}"
+                                                    BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="4">
+                                                <TextBlock x:Name="Ico" Text="&#xE895;" FontFamily="Segoe Fluent Icons" FontSize="14"
+                                                           Foreground="#5F5F5F" RenderTransformOrigin="0.5,0.5"
+                                                           HorizontalAlignment="Center" VerticalAlignment="Center">
+                                                    <TextBlock.RenderTransform>
+                                                        <RotateTransform Angle="0" />
+                                                    </TextBlock.RenderTransform>
+                                                </TextBlock>
+                                            </Border>
+                                            <!-- 定时检查发现表里有更新：右上角一个红点，按钮本身也标红 -->
+                                            <Ellipse x:Name="Dot" Width="8" Height="8" Fill="#E5484D" Visibility="Collapsed"
+                                                     HorizontalAlignment="Right" VerticalAlignment="Top"
+                                                     Margin="0,2,3,0" IsHitTestVisible="False" />
+                                        </Grid>
                                         <ControlTemplate.Triggers>
                                             <Trigger Property="IsMouseOver" Value="True">
                                                 <Setter TargetName="Bd" Property="Background" Value="#F7F7F7"/>
@@ -591,18 +597,8 @@
                                             <Trigger Property="IsEnabled" Value="False">
                                                 <Setter TargetName="Ico" Property="Foreground" Value="#B4B4B4"/>
                                             </Trigger>
-                                            <!-- 同步进行中：底色与图标换成强调色、图标持续旋转，让人一眼看出「正在跑」而不是「没点上」 -->
-                                            <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource TemplatedParent}}" Value="busy">
-                                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource AccentSoftBrush}"/>
-                                                <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
-                                                <Setter TargetName="Ico" Property="Foreground" Value="{DynamicResource AccentBrush}"/>
-                                                <DataTrigger.EnterActions>
-                                                    <BeginStoryboard x:Name="SyncSpinBoard" Storyboard="{StaticResource SyncSpin}"/>
-                                                </DataTrigger.EnterActions>
-                                                <DataTrigger.ExitActions>
-                                                    <StopStoryboard BeginStoryboardName="SyncSpinBoard"/>
-                                                </DataTrigger.ExitActions>
-                                            </DataTrigger>
+                                            <!-- 同步中（强调色）与「有更新」（标红 + 右上红点）两种状态由 SearchPanel.ApplySyncVisual 在代码里画，
+                                                 模板 DataTrigger 绑 Tag 实测无效，这里不再重复写一份。 -->
                                         </ControlTemplate.Triggers>
                                     </ControlTemplate>
                                 </Button.Template>
