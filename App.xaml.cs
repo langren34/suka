@@ -5994,6 +5994,30 @@ public partial class App : Application
 
         // 演示：主搜索面板，截图核对列表与导航样式
         // 自测：同步进行中的视觉反馈（按钮换配色 + 搜索框里「正在同步中」），截两张图对比
+        // 自测（v1.2.59）：首页「批量上传」按钮走的那条路——统计待上传 → 实际上传 → 回读待上传数
+        if (e.Args.Contains("--panel-upload-test"))
+        {
+            mw.Dispatcher.BeginInvoke(new Action(async () =>
+            {
+                try
+                {
+                    var panel = mw.DemoShowPanel();
+                    await Task.Delay(600);
+                    int Waiting() => mw.Store.Cards.Count(c => !c.SourceId.StartsWith("rec", StringComparison.Ordinal));
+                    var before = Waiting();
+                    if (panel == null) { Log("PANEL-UPLOAD-TEST-FAIL 无面板"); return; }
+                    var text = await mw.UploadAllToFeishuAsync(autoConfirm: true);
+                    await Task.Delay(400);
+                    var after = Waiting();
+                    Log($"PANEL-UPLOAD-TEST waiting {before}->{after} 文案={text}");
+                    Console.WriteLine($"PANEL-UPLOAD-TEST waiting {before}->{after} {text}");
+                }
+                catch (Exception ex) { Log("批量上传自测失败: " + ex); }
+                finally { Current.Shutdown(); }
+            }), System.Windows.Threading.DispatcherPriority.Loaded);
+            return;
+        }
+
         // 自测（v1.2.58）：真跑一次「到点检查」——只拉元信息算差量，不下图片、不写本地库，验证红点状态
         if (e.Args.Contains("--sync-check-test"))
         {
