@@ -45,7 +45,7 @@ public partial class MainWindow : Window
             App.Log($"快捷键注册失败: {_settings.HotkeyDisplay()}（可能被占用）");
             NotifyHotkeyConflict();
         }
-        StartSyncTimer();
+        StartSyncTimer(checkImmediately: true);
     }
 
     /// <summary>全局热键当前是否真的抢到了（被别的软件占用时为 false，面板只能靠悬浮球/托盘打开）</summary>
@@ -64,26 +64,73 @@ public partial class MainWindow : Window
         catch (Exception ex) { App.Log("热键冲突提示失败: " + ex.Message); }
     }
 
-    // ---------- 飞书多维表格定时同步（v1.2.21） ----------
+    // ---------- 飞书多维表格定时同步（v1.2.21，v1.2.58 改为「到点只查、点一下才落地」） ----------
 
     private System.Windows.Threading.DispatcherTimer? _syncTimer;
     private bool _syncing;
+    private bool _checking;
+    private bool _hasPendingSync;
 
-    private void StartSyncTimer()
+    /// <summary>自测用：面板同步按钮上是否已经打上「有更新」的红点</summary>
+    internal bool HasPendingSyncForTest => _hasPendingSync;
+
+    private void StartSyncTimer(bool checkImmediately = false)
     {
         _syncTimer?.Stop();
         _syncTimer = null;
         if (!_settings.FeishuSyncEnabled || !_settings.FeishuBitableConfigured || !_settings.FeishuConnected) return;
-        var minutes = Math.Clamp(_settings.FeishuSyncMinutes, 1, 120);
+        var minutes = AppSettings.NormalizeSyncMinutes(_settings.FeishuSyncMinutes);
         _syncTimer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMinutes(minutes) };
-        _syncTimer.Tick += (_, _) => _ = RunFeishuSyncAsync(quiet: true);
+        _syncTimer.Tick += (_, _) => _ = CheckFeishuUpdatesAsync();
         _syncTimer.Start();
+        if (checkImmediately) _ = CheckFeishuUpdatesAsync();
     }
 
-    /// <summary>设置页改了同步配置后立即生效</summary>
+    /// <summary>设置页改了同步配置后立即生效（不在保存设置时立刻打网络请求）</summary>
     internal void ApplySyncSettings() => StartSyncTimer();
 
-    /// <summary>执行一次完整同步（定时同步、或勾了「自动同步」时的立即同步）；quiet=true 只留日志</summary>
+    /// <summary>
+    /// 到点只做「检查」：拉一遍正式表的元信息算差量，不下载图片、不写本地库。
+    /// 有变化就把面板同步按钮标红（小红点），等用户自己点开预览决定同步哪些。
+    /// </summary>
+    internal async Task CheckFeishuUpdatesAsync()
+    {
+        if (_checking || _syncing) return;
+        if (!_settings.FeishuSyncEnabled) return;
+        if (!_settings.FeishuConnected || !_settings.FeishuBitableConfigured) return;
+        _checking = true;
+        try
+        {
+            var (items, scanned, error) = await Services.FeishuBitable.FetchAsync(_settings, _store, checkOnly: true);
+            if (error.Length > 0)
+            {
+                App.Log("飞书定时检查失败：" + error);
+                return;
+            }
+            var has = items.Count > 0;
+            App.Log(has
+                ? $"飞书定时检查：正式表 {scanned} 条，有 {items.Count} 条更新，已在面板同步按钮上打红点"
+                : $"飞书定时检查：正式表 {scanned} 条，没有新内容");
+            SetSyncPending(has);
+        }
+        catch (Exception ex)
+        {
+            App.Log("飞书定时检查异常：" + ex.Message);
+        }
+        finally
+        {
+            _checking = false;
+        }
+    }
+
+    /// <summary>点亮/熄灭面板同步按钮上的「有更新」小红点</summary>
+    internal void SetSyncPending(bool pending)
+    {
+        _hasPendingSync = pending;
+        _panel?.ShowSyncPending(pending);
+    }
+
+    /// <summary>执行一次完整同步（用户确认要全量落地时用）；quiet=true 只留日志</summary>
     internal async Task RunFeishuSyncAsync(bool quiet)
     {
         if (_syncing) return;
@@ -101,6 +148,7 @@ public partial class MainWindow : Window
             {
                 App.Log($"飞书同步完成：{result.Summary}");
                 if (result.Created > 0 || result.Updated > 0) RefreshCardsQuiet();
+                SetSyncPending(false);
             }
             else
             {
@@ -119,8 +167,8 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// 手动同步（未勾自动同步时）：先拉差量，弹窗让人勾选，只同步选中的那些。
-    /// 返回给设置页的提示文案。
+    /// 手动同步（不管有没有开定时检查）：先拉差量，弹窗让人勾选，只同步选中的那些。
+    /// 返回给面板/设置页的提示文案。
     /// </summary>
     internal async Task<string> PreviewFeishuSyncAsync()
     {
@@ -136,12 +184,14 @@ public partial class MainWindow : Window
             {
                 _settings.FeishuLastSyncAt = DateTimeOffset.Now.ToUnixTimeMilliseconds();
                 _settings.Save();
+                SetSyncPending(false);
                 return $"正式表 {scanned} 条记录，没有需要同步的新内容。";
             }
             var window = new Views.SyncPreviewWindow(items, _store, this);
             window.ShowDialog();
             _settings.FeishuLastSyncAt = DateTimeOffset.Now.ToUnixTimeMilliseconds();
             _settings.Save();
+            SetSyncPending(false);
             return $"正式表 {scanned} 条记录，列出 {items.Count} 条变更供勾选。";
         }
         catch (Exception ex)
@@ -335,7 +385,7 @@ public partial class MainWindow : Window
         p2.Inlines.Add(bold);
         var imgPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "demo_poster.png");
         if (!File.Exists(imgPath))
-            imgPath = @"shot_panel8.png";
+            imgPath = @"C:\Users\demo\DoubaoWork\chats\2026-12-26\new-chat-5\shot_panel8.png";
         if (File.Exists(imgPath))
         {
             var bmp = new System.Windows.Media.Imaging.BitmapImage();
