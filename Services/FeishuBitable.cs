@@ -1329,12 +1329,30 @@ public static class FeishuBitable
         return ok + inline + bad;
     }
 
-    /// <summary>表里一行的定位信息：记录号 + 该行的「更新时间」毫秒戳</summary>
+    /// <summary>
+    /// 表里一行的定位信息：记录号 + 该行的「更新时间」毫秒戳，外加标题与三级分类。
+    /// 带上这三项是为了识别「本地时间戳没变、但字段已经和表里不一样」的改动——重命名/移动分类就走这条路。
+    /// </summary>
     private readonly struct TableRow
     {
-        public TableRow(string recId, long timeMs) { RecId = recId; TimeMs = timeMs; }
+        public TableRow(string recId, long timeMs) { RecId = recId; TimeMs = timeMs; Title = ""; Cat1 = ""; Cat2 = ""; Cat3 = ""; }
+        public TableRow(string recId, long timeMs, string title, string cat1, string cat2, string cat3)
+        {
+            RecId = recId; TimeMs = timeMs; Title = title ?? ""; Cat1 = cat1 ?? ""; Cat2 = cat2 ?? ""; Cat3 = cat3 ?? "";
+        }
         public string RecId { get; }
         public long TimeMs { get; }
+        public string Title { get; }
+        public string Cat1 { get; }
+        public string Cat2 { get; }
+        public string Cat3 { get; }
+
+        /// <summary>表里这一行的标题/分类与本地卡不一样（都去掉首尾空格比较）</summary>
+        public bool DiffersFrom(Card card) =>
+            !string.Equals(Title.Trim(), (card.Title ?? "").Trim(), StringComparison.Ordinal)
+            || !string.Equals(Cat1.Trim(), (card.Cat1 ?? "").Trim(), StringComparison.Ordinal)
+            || !string.Equals(Cat2.Trim(), (card.Cat2 ?? "").Trim(), StringComparison.Ordinal)
+            || !string.Equals(Cat3.Trim(), (card.Cat3 ?? "").Trim(), StringComparison.Ordinal);
     }
 
     /// <summary>批量上传要做的事：表里没有的新卡，和本地比表里新的已改卡</summary>
@@ -1357,7 +1375,8 @@ public static class FeishuBitable
         var byCode = new Dictionary<string, TableRow>(StringComparer.Ordinal);
         foreach (var (rid, fields) in rows)
         {
-            var row = new TableRow(rid, Time(fields, FTime));
+            var row = new TableRow(rid, Time(fields, FTime),
+                Text(fields, FTitle), Text(fields, FCat1), Text(fields, FCat2), Text(fields, FCat3));
             if (rid.Length > 0) byRec[rid] = row;
             var code = Text(fields, FCode).Trim();
             if (code.Length > 0) byCode[code] = row;
@@ -1389,9 +1408,27 @@ public static class FeishuBitable
             var row = FindRow(card, byRec, byCode);
             if (row == null) { plan.NewCards.Add(card); continue; }
             var localMs = new DateTimeOffset(card.UpdatedAt.ToUniversalTime()).ToUnixTimeMilliseconds();
-            if (localMs > row.Value.TimeMs + 1000) plan.Changed.Add((card, row.Value.RecId));
+            // 时间新的算改过；时间一样但标题/分类已经和表里不同的也算——改分类名不会动卡片的更新时间，
+            // 只比时间的话这类改动会被判成「和表里一致」，点批量上传看着像没反应
+            if (localMs > row.Value.TimeMs + 1000 || row.Value.DiffersFrom(card))
+                plan.Changed.Add((card, row.Value.RecId));
         }
         return plan;
+    }
+
+    /// <summary>
+    /// 自测用（--upload-plan-test）：拿一组「表里已有的行」直接算这一轮要上传什么，不发任何网络请求。
+    /// 用来验证「本地改了卡片/改了分类名 → 点批量上传能识别出来」这类判断，不用连着飞书。
+    /// </summary>
+    internal static (int NewCount, int ChangedCount) PlanForTest(
+        CardStore store, IEnumerable<(string RecId, long TimeMs, string Title, string Cat1, string Cat2, string Cat3)> rows)
+    {
+        var byRec = new Dictionary<string, TableRow>(StringComparer.Ordinal);
+        var byCode = new Dictionary<string, TableRow>(StringComparer.Ordinal);
+        foreach (var r in rows)
+            if (r.RecId.Length > 0) byRec[r.RecId] = new TableRow(r.RecId, r.TimeMs, r.Title, r.Cat1, r.Cat2, r.Cat3);
+        var plan = BuildPlan(store, true, byRec, byCode);
+        return (plan.NewCards.Count, plan.Changed.Count);
     }
 
     /// <summary>数一下要上传多少张（新卡 / 改过的卡），面板确认框用这个数，会先读一次表</summary>
@@ -1743,7 +1780,7 @@ public static class FeishuBitable
     }
 
     private static string TableLinkHelp() =>
-        "表格地址形如 https://example.feishu.cn/base/bascnXXXXXXXX…?table=tblXXXXXXXX… ：base/ 后面那段是 app_token，table= 后面那段是 table_id。"
+        "表格地址形如 https://xxx.feishu.cn/base/QcnAbGF…?table=tbl6Hw… ：base/ 后面那段是 app_token，table= 后面那段是 table_id。"
         + "两段必须来自同一张多维表格；正式表、待校验表各点开自己的页签，分别复制带 table= 的完整地址粘进去。";
 
     private static string TablePermHelp() =>
