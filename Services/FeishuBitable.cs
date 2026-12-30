@@ -32,7 +32,6 @@ public static class FeishuBitable
     private const string FCat2 = "分类2";
     private const string FCat3 = "分类3";
     private const string FKeys = "关键词";
-    private const string FLocal = "本地ID";
     private const string FBody = "正文";
     private const string FJson = "正文JSON";
     private const string FImages = "图片";
@@ -299,7 +298,7 @@ public static class FeishuBitable
     /// </summary>
     public static readonly string[] CanonicalFieldOrder =
     {
-        FTitle, FCat1, FCat2, FCat3, FKeys, FCode, FBody, FImages, FTime, FState, FLocal, FAuthor
+        FTitle, FCat1, FCat2, FCat3, FKeys, FCode, FBody, FImages, FTime, FState, FAuthor
     };
 
     /// <summary>
@@ -797,7 +796,6 @@ public static class FeishuBitable
             [FCat2] = card.Cat2,
             [FCat3] = card.Cat3,
             [FKeys] = card.KeywordsRaw,
-            [FLocal] = card.SourceId.StartsWith("rec", StringComparison.Ordinal) ? "" : card.SourceId,
             // 正文列直接放 JSON：纯文本在 JSON 的 plain 里，结构在 blocks/rich 里
             [FBody] = FeishuCardJson.Serialize(doc),
             [FTime] = new DateTimeOffset(card.UpdatedAt.ToUniversalTime()).ToUnixTimeMilliseconds(),
@@ -1599,7 +1597,6 @@ public static class FeishuBitable
         new FieldSpec { Name = FImages, Type = 17, TypeLabel = "附件" },
         new FieldSpec { Name = FTime, Type = 5, TypeLabel = "日期" },
         new FieldSpec { Name = FState, Type = 3, TypeLabel = "单选" },
-        new FieldSpec { Name = FLocal, Type = 1, TypeLabel = "多行文本" },
         new FieldSpec { Name = FAuthor, Type = 1, TypeLabel = "多行文本" }
     };
 
