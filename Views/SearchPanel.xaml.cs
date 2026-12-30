@@ -81,16 +81,6 @@ public partial class SearchPanel : Window
         ClipList.Tag = 292d;
         CardsList.SizeChanged += (_, _) => UpdateListCardWidth(CardsList);
         ClipList.SizeChanged += (_, _) => UpdateListCardWidth(ClipList);
-
-        // 界面调参（v1.2.68）：存档里的卡片几何/字号先落到窗口资源上，模板里都是 DynamicResource，直接就位
-        Services.UiTuner.ApplyResources(Resources);
-        Services.UiTuner.ApplyAccent();
-        if (Math.Abs(Services.UiTuner.PanelHeight - 620) > .5) Height = Services.UiTuner.PanelHeight;
-        if (Math.Abs(Services.UiTuner.PanelWidth - 580) > .5)
-        {
-            Width = Services.UiTuner.PanelWidth;
-            _windowWidthWithNav = Width;
-        }
     }
 
     /// <summary>
@@ -106,14 +96,12 @@ public partial class SearchPanel : Window
         var avail = list.ActualWidth - 10;   // 给右侧滚动条让位
         if (avail < 170) avail = list.ActualWidth;
         if (avail < 140) return;
-        var gap = Math.Max(0, Services.UiTuner.CardGap);   // 卡片自身右外边距，也是列间距（调参窗可改）
-        var maxCardW = Services.UiTuner.CardMaxWidth;
-        var maxCols = Math.Clamp(Services.UiTuner.MaxCols, 1, 2);
+        const double gap = 12;   // 卡片自身右外边距，也是列间距
         const double minCol = 240;
-        var cols = Math.Min(maxCols, Math.Max(1, (int)Math.Floor((avail + gap) / (minCol + gap))));
+        var cols = Math.Min(2, Math.Max(1, (int)Math.Floor((avail + gap) / (minCol + gap))));
         if (cols == 2 && Math.Floor(avail / 2) - gap - 1 < minCol) cols = 1; // 每列不到 240 就别硬塞两列
         var w = Math.Floor(avail / cols) - gap - 1;
-        if (w > maxCardW) w = maxCardW;          // 单列也不横贯整个宽面板（调参窗可改）
+        if (w > 460) w = 460;                    // 单列也不横贯整个宽面板
         if (w < 160) w = 160;                    // 极窄兜底，至少还能看清标题
         if (list.Tag is double old && Math.Abs(old - w) < 1) return;
         list.Tag = w;
@@ -551,61 +539,6 @@ public partial class SearchPanel : Window
         if (PinBtn.Template?.FindName("Ico", PinBtn) is TextBlock ico)
             ico.Foreground = Services.Theme.Solid(_pinned ? s.Ink : "#4F5666");
     }
-
-    /// <summary>调参期间把面板「锁定」，否则调参窗一拿到焦点面板就自动隐藏，边调边看就废了</summary>
-    internal void PinForTuner(bool on)
-    {
-        _pinned = on;
-        RefreshPinVisual();
-        PinBtn.ToolTip = on ? "调参中：面板暂时锁定，关掉调参窗后恢复" : "锁定面板：失焦不自动隐藏";
-    }
-
-    /// <summary>调参改了间距/列数上限/最大宽之后，列表宽度没变也要主动重算一次卡片宽</summary>
-    internal void RefreshCardWidthsForTuner()
-    {
-        UpdateListCardWidth(CardsList);
-        UpdateListCardWidth(ClipList);
-    }
-
-    /// <summary>调参窗关掉后把新的几何与字号写进资源（调参窗每改一项就会调一次）</summary>
-    internal void ApplyTunerResources()
-    {
-        Services.UiTuner.ApplyResources(Resources);
-        Services.UiTuner.ApplyAccent();
-        ApplyTheme();
-        RefreshCardWidthsForTuner();
-    }
-
-    private void NavTuner_Click(object sender, RoutedEventArgs e) => OpenUiTuner();
-
-    /// <summary>打开界面调参窗（面板「…」菜单 / --dev-ui）。已经开着就拉到前面</summary>
-    internal void OpenUiTuner()
-    {
-        if (_tuner != null && _tuner.IsLoaded)
-        {
-            _tuner.Activate();
-            return;
-        }
-        if (!IsVisible) ShowAtCursor();
-        PinForTuner(true);
-        _tuner = new UiTunerWindow(this);
-        _tuner.Closed += (_, _) =>
-        {
-            _tuner = null;
-            PinForTuner(false);
-            Services.UiTuner.Save();
-        };
-        // 摆在面板右边；右边放不下就摆左边，两边都不行就居中偏右
-        var wa = SystemParameters.WorkArea;
-        _tuner.Left = Left + ActualWidth + 14;
-        if (_tuner.Left + _tuner.Width > wa.Right) _tuner.Left = Left - _tuner.Width - 14;
-        if (_tuner.Left < wa.Left) _tuner.Left = Math.Max(wa.Left, wa.Right - _tuner.Width - 20);
-        _tuner.Top = Math.Min(Math.Max(wa.Top, Top), wa.Bottom - _tuner.Height - 8);
-        _tuner.Show();
-        _tuner.Activate();
-    }
-
-    private UiTunerWindow? _tuner;
 
     /// <summary>主题切换后刷新代码里设置的画刷（DynamicResource 那部分会自动更新）</summary>
     internal void ApplyTheme()
