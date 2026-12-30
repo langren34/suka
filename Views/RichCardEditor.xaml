@@ -186,7 +186,7 @@
                         Foreground="#E53935" Visibility="Collapsed" Click="Delete_Click"/>
                 <Button x:Name="UploadBtn" Content="上传" Width="64" Margin="0,0,8,0" Padding="0,7"
                         Background="#EFEDFB" Foreground="#5B48C7" BorderThickness="0"
-                        ToolTip="保存并把这张卡提交到飞书待校验表，等人工校验后并入正式表"
+                        ToolTip="保存并把这张卡直接写入飞书正式表"
                         Click="Upload_Click"/>
                 <Button Content="取消" Width="80" Margin="0,0,8,0" Padding="0,7" Click="Cancel_Click"/>
                 <Button Content="保存卡片" Width="110" Padding="0,7"
