@@ -489,10 +489,11 @@
                             <RowDefinition Height="Auto" />
                         </Grid.RowDefinitions>
 
-                        <!-- 搜索框 + 锁定按钮 -->
+                        <!-- 搜索框 + 同步 / 批量上传 / 锁定按钮 -->
                         <Grid Grid.Row="0">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
                                 <ColumnDefinition Width="Auto" />
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
@@ -604,7 +605,33 @@
                                 </Button.Template>
                             </Button>
 
-                            <Button x:Name="PinBtn" Grid.Column="2" Margin="0" VerticalAlignment="Stretch"
+                            <!-- 批量上传：把本地还没进正式表的卡片一次写进飞书 -->
+                            <Button x:Name="UploadBtn" Grid.Column="2" Margin="0,0,8,0" VerticalAlignment="Stretch"
+                                    Width="44" Cursor="Hand" Visibility="Collapsed"
+                                    ToolTip="批量上传：把本地还没进正式表的卡片一次写入飞书正式表"
+                                    Background="White" BorderBrush="#29000000" BorderThickness="1" Click="UploadAll_Click">
+                                <Button.Template>
+                                    <ControlTemplate TargetType="Button">
+                                        <Border x:Name="Bd" Background="{TemplateBinding Background}"
+                                                BorderBrush="{TemplateBinding BorderBrush}"
+                                                BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="4">
+                                            <TextBlock x:Name="Ico" Text="&#xE898;" FontFamily="Segoe Fluent Icons" FontSize="14"
+                                                       Foreground="#5F5F5F"
+                                                       HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                        </Border>
+                                        <ControlTemplate.Triggers>
+                                            <Trigger Property="IsMouseOver" Value="True">
+                                                <Setter TargetName="Bd" Property="Background" Value="#F7F7F7"/>
+                                            </Trigger>
+                                            <Trigger Property="IsEnabled" Value="False">
+                                                <Setter TargetName="Ico" Property="Foreground" Value="#B4B4B4"/>
+                                            </Trigger>
+                                        </ControlTemplate.Triggers>
+                                    </ControlTemplate>
+                                </Button.Template>
+                            </Button>
+
+                            <Button x:Name="PinBtn" Grid.Column="3" Margin="0" VerticalAlignment="Stretch"
                                     Width="44" Cursor="Hand"
                                     ToolTip="锁定面板：频繁复制时保持打开，失焦不自动隐藏；再点一次取消锁定"
                                     Background="White" BorderBrush="#29000000" BorderThickness="1" Click="PinBtn_Click">
