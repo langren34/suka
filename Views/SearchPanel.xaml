@@ -327,14 +327,15 @@
             </Border.Effect>
             <Grid>
                 <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="184" MinWidth="130" MaxWidth="300"/>
-                    <ColumnDefinition Width="8"/>
+                    <ColumnDefinition x:Name="NavCol" Width="184" MinWidth="130" MaxWidth="300"/>
+                    <ColumnDefinition x:Name="NavSplitCol" Width="8"/>
                     <ColumnDefinition Width="*" MinWidth="308"/>
                 </Grid.ColumnDefinitions>
 
                 <!-- 导航/卡片 分隔拖拽条 -->
-                <GridSplitter Grid.Column="1" HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+                <GridSplitter x:Name="NavSplitter" Grid.Column="1" HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
                               Background="Transparent" Cursor="SizeWE" ShowsPreview="False"
+                              DragCompleted="NavSplitter_DragCompleted"
                               ToolTip="拖动调整导航栏宽度">
                     <GridSplitter.Template>
                         <ControlTemplate TargetType="GridSplitter">
@@ -353,7 +354,7 @@
                 </GridSplitter>
 
                 <!-- 左侧：分类导航（窗口底色面） -->
-                <Border Grid.Column="0" Background="{StaticResource WinWindowBg}" CornerRadius="7,0,0,7" Padding="10,12">
+                <Border x:Name="NavPane" Grid.Column="0" Background="{StaticResource WinWindowBg}" CornerRadius="7,0,0,7" Padding="10,12">
                     <Grid>
                         <Grid.RowDefinitions>
                             <RowDefinition Height="Auto" />
@@ -361,15 +362,38 @@
                             <RowDefinition Height="Auto" />
                         </Grid.RowDefinitions>
 
-                        <!-- 标题 + 导航工具 -->
+                        <!-- 标题 + 导航工具（右侧：收起导航 / 更多菜单） -->
                         <Grid Grid.Row="0" Margin="4,0,0,10">
-                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
                                 <TextBlock Text="&#xE8B7;" FontFamily="Segoe Fluent Icons" FontSize="14"
                                            Foreground="{DynamicResource AccentBrush}" VerticalAlignment="Center" />
                                 <TextBlock Text="分类导航" FontWeight="SemiBold" FontSize="13" Margin="7,0,0,0"
                                            Foreground="{StaticResource WinTextPrimary}" VerticalAlignment="Center" />
                             </StackPanel>
-                            <Button x:Name="NavMoreBtn" HorizontalAlignment="Right" Width="24" Height="24"
+                            <!-- 收起左侧栏：收起后列表占满整行，搜索框左边会出现展开按钮；Ctrl+B 同效 -->
+                            <Button x:Name="NavCollapseBtn" Grid.Column="1" Width="24" Height="24" Margin="0,0,2,0"
+                                    Background="Transparent" BorderThickness="0" Cursor="Hand"
+                                    ToolTip="收起分类导航（Ctrl+B）" Click="NavToggle_Click">
+                                <Button.Template>
+                                    <ControlTemplate TargetType="Button">
+                                        <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="4">
+                                            <TextBlock Text="&#xE76B;" FontFamily="Segoe Fluent Icons" FontSize="12"
+                                                       Foreground="#5F5F5F" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                        </Border>
+                                        <ControlTemplate.Triggers>
+                                            <Trigger Property="IsMouseOver" Value="True">
+                                                <Setter TargetName="Bd" Property="Background" Value="{StaticResource WinHoverBg}" />
+                                            </Trigger>
+                                        </ControlTemplate.Triggers>
+                                    </ControlTemplate>
+                                </Button.Template>
+                            </Button>
+                            <Button x:Name="NavMoreBtn" Grid.Column="2" Width="24" Height="24"
                                     Background="Transparent" BorderThickness="0" Cursor="Hand"
                                     ToolTip="展开 / 折叠全部、刷新列表" Click="NavMore_Click">
                                 <Button.Template>
@@ -390,6 +414,7 @@
                                         <MenuItem Header="展开全部" Click="ExpandAll_Click" />
                                         <MenuItem Header="折叠全部" Click="CollapseAll_Click" />
                                         <Separator />
+                                        <MenuItem Header="收起分类导航（Ctrl+B）" Click="NavCollapseMenu_Click" />
                                         <MenuItem Header="刷新列表" Click="RefreshList_Click" />
                                     </ContextMenu>
                                 </Button.ContextMenu>
@@ -489,15 +514,42 @@
                             <RowDefinition Height="Auto" />
                         </Grid.RowDefinitions>
 
-                        <!-- 搜索框 + 同步 / 批量上传 / 锁定按钮 -->
+                        <!-- 搜索框 + 导航开关 + 同步 / 批量上传 / 锁定（v1.2.61 重排：动作按钮统一 34×34 浅灰底、等距排列，
+                             与搜索框之间用一条淡竖线分开，右侧不再像三块挤在一起的方块） -->
                         <Grid Grid.Row="0">
                             <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="Auto" />
                                 <ColumnDefinition Width="Auto" />
                                 <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
-                            <Border Grid.Column="0" Background="White" CornerRadius="4" BorderThickness="1" Padding="10,7">
+
+                            <!-- 导航收起后出现在最左边：点一下把左侧栏收回来 -->
+                            <Button x:Name="NavOpenBtn" Grid.Column="0" Width="34" Height="34" Margin="0,0,8,0"
+                                    VerticalAlignment="Center" HorizontalAlignment="Center" Cursor="Hand"
+                                    Visibility="Collapsed" Background="#F2F3F7" BorderThickness="0"
+                                    ToolTip="展开分类导航（Ctrl+B）" Click="NavToggle_Click">
+                                <Button.Template>
+                                    <ControlTemplate TargetType="Button">
+                                        <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="6">
+                                            <TextBlock Text="&#xE8B7;" FontFamily="Segoe Fluent Icons" FontSize="14"
+                                                       Foreground="#4F5666" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                        </Border>
+                                        <ControlTemplate.Triggers>
+                                            <Trigger Property="IsMouseOver" Value="True">
+                                                <Setter TargetName="Bd" Property="Background" Value="#E6E8EE" />
+                                            </Trigger>
+                                            <Trigger Property="IsPressed" Value="True">
+                                                <Setter TargetName="Bd" Property="Background" Value="#DCE0E8" />
+                                            </Trigger>
+                                        </ControlTemplate.Triggers>
+                                    </ControlTemplate>
+                                </Button.Template>
+                            </Button>
+
+                            <Border Grid.Column="1" Height="34" Background="White" CornerRadius="4" BorderThickness="1" Padding="10,0">
                                 <Border.Style>
                                     <Style TargetType="Border">
                                         <Setter Property="BorderBrush" Value="#29000000" />
@@ -561,10 +613,14 @@
                                 </Grid>
                             </Border>
 
-                            <Button x:Name="SyncBtn" Grid.Column="1" Margin="0,0,8,0" VerticalAlignment="Stretch"
-                                    Width="44" Cursor="Hand" Visibility="Collapsed"
+                            <!-- 搜索与右侧动作之间的一条淡竖线，间距统一由它两边分担 -->
+                            <Border Grid.Column="2" Width="1" Height="20" Background="#E3E5EA"
+                                    Margin="6,0,10,0" VerticalAlignment="Center" />
+
+                            <Button x:Name="SyncBtn" Grid.Column="3" Margin="0,0,6,0" VerticalAlignment="Center"
+                                    Width="34" Height="34" Cursor="Hand" Visibility="Collapsed"
                                     ToolTip="与飞书多维表格同步：先弹预览清单，勾选要同步的条目"
-                                    Background="White" BorderBrush="#29000000" BorderThickness="1" Click="SyncNow_Click">
+                                    Background="#F2F3F7" BorderBrush="Transparent" BorderThickness="1" Click="SyncNow_Click">
                                 <Button.Resources>
                                     <Storyboard x:Key="SyncSpin" RepeatBehavior="Forever">
                                         <DoubleAnimation Storyboard.TargetName="Ico"
@@ -577,9 +633,9 @@
                                         <Grid>
                                             <Border x:Name="Bd" Background="{TemplateBinding Background}"
                                                     BorderBrush="{TemplateBinding BorderBrush}"
-                                                    BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="4">
-                                                <TextBlock x:Name="Ico" Text="&#xE895;" FontFamily="Segoe Fluent Icons" FontSize="14"
-                                                           Foreground="#5F5F5F" RenderTransformOrigin="0.5,0.5"
+                                                    BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="6">
+                                                <TextBlock x:Name="Ico" Text="&#xE895;" FontFamily="Segoe Fluent Icons" FontSize="13"
+                                                           Foreground="#4F5666" RenderTransformOrigin="0.5,0.5"
                                                            HorizontalAlignment="Center" VerticalAlignment="Center">
                                                     <TextBlock.RenderTransform>
                                                         <RotateTransform Angle="0" />
@@ -587,13 +643,13 @@
                                                 </TextBlock>
                                             </Border>
                                             <!-- 定时检查发现表里有更新：右上角一个红点，按钮本身也标红 -->
-                                            <Ellipse x:Name="Dot" Width="8" Height="8" Fill="#E5484D" Visibility="Collapsed"
+                                            <Ellipse x:Name="Dot" Width="7" Height="7" Fill="#E5484D" Visibility="Collapsed"
                                                      HorizontalAlignment="Right" VerticalAlignment="Top"
-                                                     Margin="0,2,3,0" IsHitTestVisible="False" />
+                                                     Margin="0,1,2,0" IsHitTestVisible="False" />
                                         </Grid>
                                         <ControlTemplate.Triggers>
                                             <Trigger Property="IsMouseOver" Value="True">
-                                                <Setter TargetName="Bd" Property="Background" Value="#F7F7F7"/>
+                                                <Setter TargetName="Bd" Property="Background" Value="#E6E8EE"/>
                                             </Trigger>
                                             <Trigger Property="IsEnabled" Value="False">
                                                 <Setter TargetName="Ico" Property="Foreground" Value="#B4B4B4"/>
@@ -606,22 +662,22 @@
                             </Button>
 
                             <!-- 批量上传：把本地还没进正式表的卡片一次写进飞书 -->
-                            <Button x:Name="UploadBtn" Grid.Column="2" Margin="0,0,8,0" VerticalAlignment="Stretch"
-                                    Width="44" Cursor="Hand" Visibility="Collapsed"
+                            <Button x:Name="UploadBtn" Grid.Column="4" Margin="0,0,6,0" VerticalAlignment="Center"
+                                    Width="34" Height="34" Cursor="Hand" Visibility="Collapsed"
                                     ToolTip="批量上传：把本地还没进正式表的卡片一次写入飞书正式表"
-                                    Background="White" BorderBrush="#29000000" BorderThickness="1" Click="UploadAll_Click">
+                                    Background="#F2F3F7" BorderBrush="Transparent" BorderThickness="1" Click="UploadAll_Click">
                                 <Button.Template>
                                     <ControlTemplate TargetType="Button">
                                         <Border x:Name="Bd" Background="{TemplateBinding Background}"
                                                 BorderBrush="{TemplateBinding BorderBrush}"
-                                                BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="4">
-                                            <TextBlock x:Name="Ico" Text="&#xE898;" FontFamily="Segoe Fluent Icons" FontSize="14"
-                                                       Foreground="#5F5F5F"
+                                                BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="6">
+                                            <TextBlock x:Name="Ico" Text="&#xE898;" FontFamily="Segoe Fluent Icons" FontSize="13"
+                                                       Foreground="#4F5666"
                                                        HorizontalAlignment="Center" VerticalAlignment="Center" />
                                         </Border>
                                         <ControlTemplate.Triggers>
                                             <Trigger Property="IsMouseOver" Value="True">
-                                                <Setter TargetName="Bd" Property="Background" Value="#F7F7F7"/>
+                                                <Setter TargetName="Bd" Property="Background" Value="#E6E8EE"/>
                                             </Trigger>
                                             <Trigger Property="IsEnabled" Value="False">
                                                 <Setter TargetName="Ico" Property="Foreground" Value="#B4B4B4"/>
@@ -631,22 +687,22 @@
                                 </Button.Template>
                             </Button>
 
-                            <Button x:Name="PinBtn" Grid.Column="3" Margin="0" VerticalAlignment="Stretch"
-                                    Width="44" Cursor="Hand"
+                            <Button x:Name="PinBtn" Grid.Column="5" Margin="0" VerticalAlignment="Center"
+                                    Width="34" Height="34" Cursor="Hand"
                                     ToolTip="锁定面板：频繁复制时保持打开，失焦不自动隐藏；再点一次取消锁定"
-                                    Background="White" BorderBrush="#29000000" BorderThickness="1" Click="PinBtn_Click">
+                                    Background="#F2F3F7" BorderBrush="Transparent" BorderThickness="1" Click="PinBtn_Click">
                                 <Button.Template>
                                     <ControlTemplate TargetType="Button">
                                         <Border x:Name="Bd" Background="{TemplateBinding Background}"
                                                 BorderBrush="{TemplateBinding BorderBrush}"
-                                                BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="4">
-                                            <TextBlock x:Name="Ico" Text="&#xE718;" FontFamily="Segoe Fluent Icons" FontSize="14"
-                                                       Foreground="#5F5F5F"
+                                                BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="6">
+                                            <TextBlock x:Name="Ico" Text="&#xE718;" FontFamily="Segoe Fluent Icons" FontSize="13"
+                                                       Foreground="#4F5666"
                                                        HorizontalAlignment="Center" VerticalAlignment="Center" />
                                         </Border>
                                         <ControlTemplate.Triggers>
                                             <Trigger Property="IsMouseOver" Value="True">
-                                                <Setter TargetName="Bd" Property="Background" Value="#F7F7F7"/>
+                                                <Setter TargetName="Bd" Property="Background" Value="#E6E8EE"/>
                                             </Trigger>
                                         </ControlTemplate.Triggers>
                                     </ControlTemplate>
@@ -738,7 +794,9 @@
                                             <Setter Property="Template">
                                                 <Setter.Value>
                                                     <ControlTemplate TargetType="ListBoxItem">
-                                                        <Border x:Name="Bd" Background="{StaticResource WinCardBg}" CornerRadius="8" Width="292"
+                                                        <!-- 卡片宽度跟着列表可用宽度走（代码写在 ListBox.Tag 上）：收起导航后自动铺满，不留一大片空白 -->
+                                                        <Border x:Name="Bd" Background="{StaticResource WinCardBg}" CornerRadius="8"
+                                                                Width="{Binding Tag, RelativeSource={RelativeSource AncestorType=ListBox}}"
                                                                 BorderBrush="{StaticResource WinStroke}" BorderThickness="1" Margin="0,0,12,12">
                                                             <Grid>
                                                                 <ContentPresenter />
@@ -959,7 +1017,9 @@
                                             <Setter Property="Template">
                                                 <Setter.Value>
                                                     <ControlTemplate TargetType="ListBoxItem">
-                                                        <Border x:Name="Bd" Background="{StaticResource WinCardBg}" CornerRadius="8" Width="292"
+                                                        <!-- 卡片宽度跟着列表可用宽度走（代码写在 ListBox.Tag 上）：收起导航后自动铺满，不留一大片空白 -->
+                                                        <Border x:Name="Bd" Background="{StaticResource WinCardBg}" CornerRadius="8"
+                                                                Width="{Binding Tag, RelativeSource={RelativeSource AncestorType=ListBox}}"
                                                                 BorderBrush="{StaticResource WinStroke}" BorderThickness="1" Margin="0,0,12,12">
                                                             <Grid>
                                                                 <ContentPresenter />
