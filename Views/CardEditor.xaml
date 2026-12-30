@@ -39,6 +39,8 @@
 
         <ScrollViewer Grid.Row="0" VerticalScrollBarVisibility="Auto">
             <StackPanel>
+                <TextBlock x:Name="TimeLine" FontSize="11" Foreground="#8A90A0" Margin="0,0,0,6"
+                           Visibility="Collapsed" />
                 <TextBlock Style="{StaticResource FieldLabel}" Text="标题（搜索主字段，对应飞书“问题”列）" />
                 <TextBox x:Name="TitleBox" Style="{StaticResource FieldBox}" />
 
