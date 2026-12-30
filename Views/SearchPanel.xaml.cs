@@ -756,10 +756,11 @@ public partial class SearchPanel : Window
         var ready = settings.FeishuConnected && settings.FeishuBitableConfigured;
         SyncBtn.Visibility = ready ? Visibility.Visible : Visibility.Collapsed;
         UploadBtn.Visibility = ready ? Visibility.Visible : Visibility.Collapsed;
+        // 这里只做本地估算（不联网）；真要点上传时会先读表核对，表被清空也能照常重传
         var waiting = Host.Store.Cards.Count(c => !c.SourceId.StartsWith("rec", StringComparison.Ordinal));
         UploadBtn.ToolTip = waiting > 0
             ? $"批量上传：把本地 {Math.Min(waiting, 200)} 张还没进正式表的卡片一次写入飞书正式表"
-            : "批量上传：本地卡片都已在正式表里，没有待上传的";
+            : "批量上传：点一下会先和正式表核对，把表里没有的本地卡片重新写进去";
         var tail = settings.FeishuLastSyncAt > 0
             ? "上次同步：" + DateTimeOffset.FromUnixTimeMilliseconds(settings.FeishuLastSyncAt).LocalDateTime.ToString("MM-dd HH:mm")
             : "还没同步过";
