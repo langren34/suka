@@ -3,7 +3,6 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:m="clr-namespace:ChatSnippet"
         xmlns:v="clr-namespace:ChatSnippet.Views"
-        xmlns:sys="clr-namespace:System;assembly=mscorlib"
         Title="速卡 · 聊天速查" Icon="/Assets/app.png" Width="580" Height="620" MinWidth="560" MaxWidth="940" MinHeight="420"
         WindowStyle="None" AllowsTransparency="True" Background="Transparent"
         ResizeMode="NoResize" ShowInTaskbar="False" Topmost="True" ShowActivated="True"
@@ -25,15 +24,6 @@
         <SolidColorBrush x:Key="WinHoverBg" Color="#0A000000" />
         <SolidColorBrush x:Key="WinPressedBg" Color="#14000000" />
         <SolidColorBrush x:Key="WinNavSelected" Color="#0F000000" />
-
-        <!-- 界面调参（v1.2.68）：卡片的几何与字号抽成资源，调参窗改这几个键即时生效（模板里一律 DynamicResource） -->
-        <Thickness x:Key="CardMargin">0,0,12,12</Thickness>
-        <CornerRadius x:Key="CardRadius">8</CornerRadius>
-        <CornerRadius x:Key="CardHeaderRadius">7,7,0,0</CornerRadius>
-        <CornerRadius x:Key="CardRingRadius">7</CornerRadius>
-        <sys:Double x:Key="CardTitleSize">13.5</sys:Double>
-        <sys:Double x:Key="CardBodySize">12</sys:Double>
-        <sys:Double x:Key="CardBodyLine">19</sys:Double>
 
         <!-- 右键菜单：白底圆角（8），悬停走强调色浅底，分类菜单与卡片菜单共用 -->
         <Style TargetType="ContextMenu">
@@ -428,8 +418,6 @@
                                         <Separator />
                                         <MenuItem Header="收起分类导航（Ctrl+B）" Click="NavCollapseMenu_Click" />
                                         <MenuItem Header="刷新列表" Click="RefreshList_Click" />
-                                        <Separator />
-                                        <MenuItem Header="界面调参…" Click="NavTuner_Click" />
                                     </ContextMenu>
                                 </Button.ContextMenu>
                             </Button>
@@ -811,13 +799,13 @@
                                                 <Setter.Value>
                                                     <ControlTemplate TargetType="ListBoxItem">
                                                         <!-- 卡片宽度跟着列表可用宽度走（代码写在 ListBox.Tag 上）：收起导航后自动铺满，不留一大片空白 -->
-                                                        <Border x:Name="Bd" Background="{DynamicResource WinCardBg}" CornerRadius="{DynamicResource CardRadius}"
+                                                        <Border x:Name="Bd" Background="{StaticResource WinCardBg}" CornerRadius="8"
                                                                 Width="{Binding Tag, RelativeSource={RelativeSource AncestorType=ListBox}}"
-                                                                BorderBrush="{DynamicResource WinStroke}" BorderThickness="1" Margin="{DynamicResource CardMargin}">
+                                                                BorderBrush="{StaticResource WinStroke}" BorderThickness="1" Margin="0,0,12,12">
                                                             <Grid>
                                                                 <ContentPresenter />
                                                                 <!-- 选中：内嵌 2px 强调色描边，不改变布局、不加投影 -->
-                                                                <Border x:Name="Ring" CornerRadius="{DynamicResource CardRingRadius}" BorderBrush="{DynamicResource AccentBrush}"
+                                                                <Border x:Name="Ring" CornerRadius="7" BorderBrush="{DynamicResource AccentBrush}"
                                                                         BorderThickness="2" IsHitTestVisible="False" Opacity="0" />
                                                             </Grid>
                                                         </Border>
@@ -863,7 +851,7 @@
 
                                                 <!-- 头部色带：类型胶囊 + 时间 + 收藏 + 标题（淡色分层，和正文区分） -->
                                                 <Border Grid.Row="0" Background="#F7F7F9"
-                                                        CornerRadius="{DynamicResource CardHeaderRadius}" BorderThickness="0" Padding="12,6,12,4">
+                                                        CornerRadius="7,7,0,0" BorderThickness="0" Padding="12,6,12,4">
                                                     <StackPanel>
                                                         <Grid>
                                                             <Grid.ColumnDefinitions>
@@ -920,7 +908,7 @@
                                                 <Border Grid.Row="1" Background="{DynamicResource AccentSoftBrush}"
                                                         BorderBrush="{DynamicResource AccentLineBrush}"
                                                         BorderThickness="0,0,0,1" Padding="12,6,12,7">
-                                                    <TextBlock Text="{Binding Title}" FontWeight="SemiBold" FontSize="{DynamicResource CardTitleSize}"
+                                                    <TextBlock Text="{Binding Title}" FontWeight="SemiBold" FontSize="13.5"
                                                                TextTrimming="CharacterEllipsis"
                                                                Foreground="{StaticResource WinTextPrimary}" />
                                                 </Border>
@@ -929,7 +917,7 @@
                                                 <Border Grid.Row="2" Height="66" Margin="12,5,12,0">
                                                     <Canvas x:Name="PreviewCanvas" ClipToBounds="True" SizeChanged="PreviewCanvas_SizeChanged">
                                                         <TextBlock x:Name="PreviewFull" Text="{Binding FullPreviewText}"
-                                                                   TextWrapping="Wrap" FontSize="{DynamicResource CardBodySize}" LineHeight="{DynamicResource CardBodyLine}"
+                                                                   TextWrapping="Wrap" FontSize="12" LineHeight="19"
                                                                    Foreground="{StaticResource WinTextSecondary}"
                                                                    Visibility="{Binding IsPlain, Converter={StaticResource BoolToVis}}" />
                                                         <Image x:Name="PreviewImage" Source="{Binding Converter={StaticResource CardDocConv}}"
@@ -1035,12 +1023,12 @@
                                                 <Setter.Value>
                                                     <ControlTemplate TargetType="ListBoxItem">
                                                         <!-- 卡片宽度跟着列表可用宽度走（代码写在 ListBox.Tag 上）：收起导航后自动铺满，不留一大片空白 -->
-                                                        <Border x:Name="Bd" Background="{DynamicResource WinCardBg}" CornerRadius="{DynamicResource CardRadius}"
+                                                        <Border x:Name="Bd" Background="{StaticResource WinCardBg}" CornerRadius="8"
                                                                 Width="{Binding Tag, RelativeSource={RelativeSource AncestorType=ListBox}}"
-                                                                BorderBrush="{DynamicResource WinStroke}" BorderThickness="1" Margin="{DynamicResource CardMargin}">
+                                                                BorderBrush="{StaticResource WinStroke}" BorderThickness="1" Margin="0,0,12,12">
                                                             <Grid>
                                                                 <ContentPresenter />
-                                                                <Border x:Name="Ring" CornerRadius="{DynamicResource CardRingRadius}" BorderBrush="#0E9587"
+                                                                <Border x:Name="Ring" CornerRadius="7" BorderBrush="#0E9587"
                                                                         BorderThickness="2" IsHitTestVisible="False" Opacity="0" />
                                                             </Grid>
                                                         </Border>
