@@ -75,6 +75,28 @@ public partial class SearchPanel : Window
         RefreshChipVisual();
         _statusTimer.Tick += (_, _) => UpdateCountStatus();
         Deactivated += (_, _) => { if (!_pinned) HideSearch(); };
+
+        // 卡片宽度按列表可用宽度自动算：收起分类导航后列表变宽，卡片跟着铺满，不留一大片空白
+        CardsList.Tag = 292d;
+        ClipList.Tag = 292d;
+        CardsList.SizeChanged += (_, _) => UpdateListCardWidth(CardsList);
+        ClipList.SizeChanged += (_, _) => UpdateListCardWidth(ClipList);
+    }
+
+    /// <summary>
+    /// 按列表实际宽度决定卡片宽：能排几列就按几列均分（列间距 12），单列时最多 460，
+    /// 不写死 292，也不让一张卡横贯整个宽面板。宽度写进 ListBox.Tag，模板里绑过去。
+    /// </summary>
+    private static void UpdateListCardWidth(ListBox list)
+    {
+        var avail = list.ActualWidth;
+        if (avail < 200) return;
+        const double gap = 12;
+        var cols = Math.Max(1, (int)Math.Floor((avail + gap) / (292 + gap)));
+        var w = Math.Floor((avail - gap * (cols - 1)) / cols) - 1; // 减 1px，免得四舍五入刚好挤掉一列
+        w = Math.Clamp(w, 240, 460);
+        if (list.Tag is double old && Math.Abs(old - w) < 1) return;
+        list.Tag = w;
     }
 
     // ---------- 剪切板历史（与卡片模块完全隔离） ----------
@@ -102,6 +124,81 @@ public partial class SearchPanel : Window
     {
         _clipStore = store;
         ClipWatcher.ItemsChanged += OnClipChanged;
+    }
+
+    // ---------- 分类导航折叠（v1.2.61）：Ctrl+B 或两侧按钮一键收起，列表随之占满 ----------
+
+    private bool _navCollapsed;
+    private double _navWidth = 184;
+
+    /// <summary>自测用：当前是否收起了分类导航</summary>
+    internal bool NavCollapsedForTest => _navCollapsed;
+
+    /// <summary>自测用：导航列当前宽度</summary>
+    internal double NavWidthForTest => NavCol.ActualWidth;
+
+    /// <summary>自测用：折叠后那个「展开导航」按钮是否露出</summary>
+    internal bool NavOpenVisibleForTest => NavOpenBtn.Visibility == Visibility.Visible;
+
+    /// <summary>启动时按设置恢复：上次收着就继续收着，展开宽度用上次拖出来的</summary>
+    internal void RestoreNavState(AppSettings s)
+    {
+        if (s.NavWidth >= 130 && s.NavWidth <= 300) _navWidth = s.NavWidth;
+        ApplyNavCollapsed(s.NavCollapsed, save: false);
+    }
+
+    /// <summary>
+    /// 收起 / 展开左侧分类导航：收起时导航列与分隔条一起压成 0，列表区自动占满整行；
+    /// 收起后搜索框最左边会露出一个「展开导航」按钮，不至于把人关在里面。
+    /// </summary>
+    internal void ApplyNavCollapsed(bool collapsed, bool save = true)
+    {
+        _navCollapsed = collapsed;
+        if (collapsed)
+        {
+            if (NavCol.ActualWidth >= 130) _navWidth = NavCol.ActualWidth; // 记下收起前的实际宽度，展开时原样还回去
+            NavCol.MinWidth = 0;
+            NavCol.Width = new GridLength(0);
+            NavSplitCol.Width = new GridLength(0);
+            NavPane.Visibility = Visibility.Collapsed;
+            NavSplitter.Visibility = Visibility.Collapsed;
+            NavOpenBtn.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            NavCol.MinWidth = 130;
+            NavCol.Width = new GridLength(Math.Clamp(_navWidth, 130, 300));
+            NavSplitCol.Width = new GridLength(8);
+            NavPane.Visibility = Visibility.Visible;
+            NavSplitter.Visibility = Visibility.Visible;
+            NavOpenBtn.Visibility = Visibility.Collapsed;
+        }
+        if (save && Host?.Settings is { } st)
+        {
+            st.NavCollapsed = collapsed;
+            st.NavWidth = _navWidth;
+            st.Save();
+        }
+    }
+
+    private void NavToggle_Click(object sender, RoutedEventArgs e)
+    {
+        ApplyNavCollapsed(!_navCollapsed);
+        if (!_navCollapsed) SearchBox.Focus();
+    }
+
+    /// <summary>导航「…」菜单里的「收起分类导航」：只收，不来回切</summary>
+    private void NavCollapseMenu_Click(object sender, RoutedEventArgs e) => ApplyNavCollapsed(true);
+
+    /// <summary>拖动分隔条后把宽度记进设置，下次打开还是这个宽度</summary>
+    private void NavSplitter_DragCompleted(object sender, System.Windows.Controls.Primitives.DragCompletedEventArgs e)
+    {
+        if (NavCol.ActualWidth >= 130) _navWidth = NavCol.ActualWidth;
+        if (Host?.Settings is { } st)
+        {
+            st.NavWidth = _navWidth;
+            st.Save();
+        }
     }
 
     private void OnClipChanged()
@@ -372,14 +469,14 @@ public partial class SearchPanel : Window
         SearchBox.Focus();
     }
 
-    /// <summary>锁定按钮配色：未锁定白底细边，锁定后强调色浅底 + 强调色图标</summary>
+    /// <summary>锁定按钮配色：未锁定浅灰底、锁定后强调色浅底 + 强调色图标</summary>
     private void RefreshPinVisual()
     {
         var s = Services.Theme.Active;
-        PinBtn.Background = _pinned ? Services.Theme.Solid(s.Soft) : System.Windows.Media.Brushes.White;
-        PinBtn.BorderBrush = Services.Theme.Solid(_pinned ? s.Accent : "#29000000");
+        PinBtn.Background = _pinned ? Services.Theme.Solid(s.Soft) : Services.Theme.Solid("#F2F3F7");
+        PinBtn.BorderBrush = Services.Theme.Solid(_pinned ? s.Accent : "#00FFFFFF");
         if (PinBtn.Template?.FindName("Ico", PinBtn) is TextBlock ico)
-            ico.Foreground = Services.Theme.Solid(_pinned ? s.Ink : "#5F5F5F");
+            ico.Foreground = Services.Theme.Solid(_pinned ? s.Ink : "#4F5666");
     }
 
     /// <summary>主题切换后刷新代码里设置的画刷（DynamicResource 那部分会自动更新）</summary>
@@ -557,7 +654,7 @@ public partial class SearchPanel : Window
                 bd.Background = SyncBtn.Background;
                 bd.BorderBrush = SyncBtn.BorderBrush;
             }
-            if (ico != null) ico.Foreground = new SolidColorBrush(Color.FromRgb(0x5F, 0x5F, 0x5F));
+            if (ico != null) ico.Foreground = new SolidColorBrush(Color.FromRgb(0x4F, 0x56, 0x66));
             if (dot != null) dot.Visibility = Visibility.Collapsed;
         }
     }
@@ -1422,6 +1519,10 @@ public partial class SearchPanel : Window
             case Key.F when Keyboard.Modifiers == ModifierKeys.Control:
                 SearchBox.Focus();
                 SearchBox.SelectAll();
+                e.Handled = true;
+                break;
+            case Key.B when Keyboard.Modifiers == ModifierKeys.Control:
+                ApplyNavCollapsed(!_navCollapsed);
                 e.Handled = true;
                 break;
         }
