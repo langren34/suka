@@ -335,7 +335,7 @@ public partial class MainWindow : Window
         p2.Inlines.Add(bold);
         var imgPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "demo_poster.png");
         if (!File.Exists(imgPath))
-            imgPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "shot_panel8.png");
+            imgPath = @"shot_panel8.png";
         if (File.Exists(imgPath))
         {
             var bmp = new System.Windows.Media.Imaging.BitmapImage();
@@ -395,8 +395,5 @@ public partial class MainWindow : Window
     /// <summary>图标统一由 Assets\app.ico 提供（托盘取 32 寸），不再运行时画字</summary>
     private static System.Drawing.Icon MakeIcon() => App.LoadTrayIcon();
 }
-
-
-
 
 
