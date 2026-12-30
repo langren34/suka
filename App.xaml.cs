@@ -1357,14 +1357,14 @@ public partial class App : Application
         var off = new Services.FeishuBitable.DiagTable
         {
             Title = "正式表",
-            TableId = "tblAAAAAAAAAAAAAA01",
+            TableId = "tblXXXXXXXXXXXX01",
             Reachable = true,
             FieldsRead = true
         };
         var pen = new Services.FeishuBitable.DiagTable
         {
             Title = "待校验表",
-            TableId = "tblBBBBBBBBBBBBBB02",
+            TableId = "tblXXXXXXXXXXXX02",
             Reachable = true,
             FieldsRead = true
         };
@@ -3569,7 +3569,7 @@ public partial class App : Application
                     var dir = Path.Combine(Path.GetTempPath(), "chatsnippet-sign-" + Guid.NewGuid().ToString("N"));
                     Directory.CreateDirectory(dir);
                     var store = new CardStore(Path.Combine(dir, "cards.db"), seedIfEmpty: false);
-                    var signature = "签名自测用户";
+                    var signature = "示例用户（签名自测）";
                     var card = new Card
                     {
                         Title = "签名自测 " + DateTime.Now.ToString("HHmmss"),
@@ -3879,7 +3879,7 @@ public partial class App : Application
                 {
                     var settings = Services.AppSettings.Load();
                     original = settings.AuthorSignature;
-                    settings.AuthorSignature = "记住测试";
+                    settings.AuthorSignature = "示例用户（记住测试）";
                     settings.Save();
                     report.AppendLine("① 设置里写入签名：「" + settings.AuthorSignature + "」");
 
@@ -3893,12 +3893,12 @@ public partial class App : Application
                     var ok = Views.CardSignature.Apply(null, card);
                     sw.Stop();
                     report.AppendLine($"② 已记住签名时保存卡片：ok={ok} 作者={card.Author} 耗时={sw.ElapsedMilliseconds}ms（弹窗会远大于 300ms）");
-                    report.AppendLine("   结论：" + (ok && card.Author == "记住测试" && sw.ElapsedMilliseconds < 300
+                    report.AppendLine("   结论：" + (ok && card.Author == "示例用户（记住测试）" && sw.ElapsedMilliseconds < 300
                         ? "直接按记住的名字签名，不再弹窗 ✓"
                         : "仍然弹了窗/名字不对 ✗"));
 
                     report.AppendLine("③ 设置页保存时的合并规则（AppSettings.MergeSignature）：");
-                    report.AppendLine("   没动输入框（空/空）→「" + Services.AppSettings.MergeSignature("", "") + "」，期望磁盘值「记住测试」");
+                    report.AppendLine("   没动输入框（空/空）→「" + Services.AppSettings.MergeSignature("", "") + "」，期望磁盘值「示例用户（记住测试）」");
                     report.AppendLine("   原样没改（示例用户/示例用户）→「" + Services.AppSettings.MergeSignature("示例用户", "示例用户") + "」，期望磁盘值不被旧值覆盖");
                     report.AppendLine("   用户真改了（小周/示例用户）→「" + Services.AppSettings.MergeSignature("小周", "示例用户") + "」，期望「小周」");
                     report.AppendLine("   用户清空（空/示例用户）→「" + Services.AppSettings.MergeSignature("", "示例用户") + "」，期望空（真的清掉，下次保存再弹一次）");
@@ -4255,6 +4255,153 @@ public partial class App : Application
                     try { settings.Save(); } catch { /* 忽略 */ }
                     File.WriteAllText(Path.Combine(Directory.GetCurrentDirectory(), "bitable-single-test.txt"), report.ToString());
                     Log("bitable-single-test 完成");
+                    Current.Shutdown();
+                }
+            }), System.Windows.Threading.DispatcherPriority.Loaded);
+            return;
+        }
+
+        // 自测：同步耗时对比（v1.2.56）——冷启动全量 vs 本地已一致 vs 再点一次
+        // 用法：ChatSnippet.exe --pull-bench
+        if (e.Args.Contains("--pull-bench"))
+        {
+            mw.Dispatcher.BeginInvoke(new Action(async () =>
+            {
+                var report = new System.Text.StringBuilder();
+                try
+                {
+                    var settings = Services.AppSettings.Load();
+                    report.AppendLine("表结构=" + (settings.FeishuTableMode == "单表" ? "仅正式表" : "正式表+待校验表"));
+                    var dir = Path.Combine(Path.GetTempPath(), "chatsnippet-pull-" + Guid.NewGuid().ToString("N"));
+                    Directory.CreateDirectory(dir);
+                    var store = new CardStore(Path.Combine(dir, "cards.db"), seedIfEmpty: false);
+
+                    var sw1 = System.Diagnostics.Stopwatch.StartNew();
+                    var (items1, scanned1, error1) = await Services.FeishuBitable.FetchAsync(settings, store);
+                    sw1.Stop();
+                    report.AppendLine($"① 本地空库（相当于首次全量）：扫 {scanned1} 行，待落地 {items1.Count} 条，耗时 {sw1.ElapsedMilliseconds} ms" +
+                                      (error1.Length > 0 ? "，错误=" + error1 : ""));
+                    var (c1, u1, r1) = Services.FeishuBitable.Apply(store, items1);
+                    report.AppendLine($"   落地：新增 {c1} / 更新 {u1} / 删除 {r1}，本地共 {store.Cards.Count} 张");
+                    if (Services.FeishuBitable.LastCacheCleanup.Length > 0)
+                        report.AppendLine("   清理：" + Services.FeishuBitable.LastCacheCleanup);
+
+                    var sw2 = System.Diagnostics.Stopwatch.StartNew();
+                    var (items2, scanned2, error2) = await Services.FeishuBitable.FetchAsync(settings, store);
+                    sw2.Stop();
+                    report.AppendLine($"② 本地已一致后再点一次：扫 {scanned2} 行，待落地 {items2.Count} 条，耗时 {sw2.ElapsedMilliseconds} ms" +
+                                      (error2.Length > 0 ? "，错误=" + error2 : ""));
+
+                    var sw3 = System.Diagnostics.Stopwatch.StartNew();
+                    var (items3, _, error3) = await Services.FeishuBitable.FetchAsync(settings, store);
+                    sw3.Stop();
+                    report.AppendLine($"③ 第三次（图片全命中缓存）：待落地 {items3.Count} 条，耗时 {sw3.ElapsedMilliseconds} ms" +
+                                      (error3.Length > 0 ? "，错误=" + error3 : ""));
+                    if (Services.FeishuBitable.LastCacheCleanup.Length > 0)
+                        report.AppendLine("   清理：" + Services.FeishuBitable.LastCacheCleanup);
+                    report.AppendLine("PULL-BENCH-DONE");
+                }
+                catch (Exception ex) { report.AppendLine("异常: " + ex); }
+                finally
+                {
+                    File.WriteAllText(Path.Combine(Directory.GetCurrentDirectory(), "pull-bench.txt"), report.ToString());
+                    Log("pull-bench 完成");
+                    Current.Shutdown();
+                }
+            }), System.Windows.Threading.DispatcherPriority.Loaded);
+            return;
+        }
+
+        // 自测：上传大 BMP 应被压成 JPEG（v1.2.56）
+        // 用法：ChatSnippet.exe --upload-bmp-test
+        if (e.Args.Contains("--upload-bmp-test"))
+        {
+            mw.Dispatcher.BeginInvoke(new Action(async () =>
+            {
+                var report = new System.Text.StringBuilder();
+                try
+                {
+                    var settings = Services.AppSettings.Load();
+                    var dir = Path.Combine(Path.GetTempPath(), "chatsnippet-bmp-" + Guid.NewGuid().ToString("N"));
+                    Directory.CreateDirectory(dir);
+                    var bmpPath = Path.Combine(dir, "big.bmp");
+                    using (var bmp = new System.Drawing.Bitmap(2400, 1800))
+                    {
+                        using var g = System.Drawing.Graphics.FromImage(bmp);
+                        g.Clear(System.Drawing.Color.White);
+                        using var brush = new System.Drawing.SolidBrush(System.Drawing.Color.SteelBlue);
+                        g.FillEllipse(brush, 200, 200, 1200, 900);
+                        using var font = new System.Drawing.Font("Microsoft YaHei", 60);
+                        g.DrawString("BMP 压缩自测", font, System.Drawing.Brushes.DarkSlateGray, 300, 1400);
+                        bmp.Save(bmpPath, System.Drawing.Imaging.ImageFormat.Bmp);
+                    }
+                    var originalSize = new FileInfo(bmpPath).Length;
+
+                    var store = new CardStore(Path.Combine(dir, "cards.db"), seedIfEmpty: false);
+                    var code = Services.CardCode.New();
+                    var card = new Card
+                    {
+                        Title = "BMP 压缩自测",
+                        Cat1 = "自测",
+                        KeywordsRaw = "bmp compress test",
+                        PlainText = "带一张 2400×1800 的 BMP",
+                        Uid = code,
+                        UpdatedAt = DateTime.Now,
+                        Blocks = new List<ContentBlock>
+                        {
+                            new() { Type = "text", Content = "带一张 2400×1800 的 BMP" },
+                            new() { Type = "img", Src = bmpPath, Name = "big.bmp" }
+                        }
+                    };
+                    store.Save(card);
+                    report.AppendLine($"原图：{originalSize / 1048576.0:0.00} MB（{bmpPath}）");
+
+                    var (ok, msg) = await Services.FeishuBitable.UploadCardAsync(settings, store, card);
+                    report.AppendLine("上传：" + (ok ? "OK " : "失败 ") + msg);
+
+                    var (token, terr) = await Services.FeishuBitable.EnsureTokenAsync(settings);
+                    if (token.Length == 0) throw new InvalidOperationException("拿不到 token：" + terr);
+                    var table = settings.FeishuSingleTable ? settings.FeishuBitableTableId.Trim() : settings.FeishuBitablePendingTableId.Trim();
+                    var recordId = card.SourceId.Length > 0 ? card.SourceId : card.PendingRecordId;
+                    System.Text.Json.JsonElement recFields = default;
+                    string readError = "";
+                    for (var attempt = 0; attempt < 5; attempt++)
+                    {
+                        if (attempt > 0) await Task.Delay(800);
+                        var (f2, e2) = await Services.FeishuBitable.GetRecordAsync(settings, token, table, recordId);
+                        recFields = f2;
+                        readError = e2;
+                        if (readError.Length == 0) break;
+                    }
+                    var uploaded = 0L;
+                    var fileName = "";
+                    var fileType = "";
+                    if (recFields.ValueKind == System.Text.Json.JsonValueKind.Object && recFields.TryGetProperty("图片", out var imgs)
+                        && imgs.ValueKind == System.Text.Json.JsonValueKind.Array)
+                    {
+                        foreach (var a in imgs.EnumerateArray())
+                        {
+                            if (a.TryGetProperty("size", out var sz) && sz.TryGetInt64(out var v)) uploaded += v;
+                            if (a.TryGetProperty("name", out var nm) && nm.ValueKind == System.Text.Json.JsonValueKind.String) fileName = nm.GetString() ?? "";
+                            if (a.TryGetProperty("type", out var tp) && tp.ValueKind == System.Text.Json.JsonValueKind.String) fileType = tp.GetString() ?? "";
+                        }
+                    }
+                    report.AppendLine($"记录 {recordId}（{table}）读取错误={(readError.Length > 0 ? readError : "-")}");
+                    report.AppendLine($"飞书侧附件：{fileName} / {fileType} / {uploaded / 1024.0:0} KB");
+                    report.AppendLine(uploaded > 0 && uploaded < originalSize / 2 && fileType.Contains("jpeg")
+                        ? "BMP-TEST-PASS（已压成 JPEG）" : "BMP-TEST-FAIL");
+
+                    if (recordId.Length > 0)
+                    {
+                        var (cok, cerr) = await Services.FeishuBitable.SetRecordStateAsync(settings.FeishuBitableAppToken, table, token, recordId, "已删除");
+                        report.AppendLine("清理（置已删除）：" + (cok ? "OK" : cerr));
+                    }
+                }
+                catch (Exception ex) { report.AppendLine("异常: " + ex); }
+                finally
+                {
+                    File.WriteAllText(Path.Combine(Directory.GetCurrentDirectory(), "upload-bmp-test.txt"), report.ToString());
+                    Log("upload-bmp-test 完成");
                     Current.Shutdown();
                 }
             }), System.Windows.Threading.DispatcherPriority.Loaded);
