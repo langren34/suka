@@ -1146,12 +1146,13 @@ public sealed class SettingsWindow : Window
             Height = 34,
             FontSize = 12,
             VerticalContentAlignment = VerticalAlignment.Center,
-            ItemsSource = new[] { "1 分钟", "5 分钟", "10 分钟", "30 分钟", "60 分钟" },
-            SelectedIndex = Math.Max(0, Array.IndexOf(new[] { 1, 5, 10, 30, 60 }, _settings.FeishuSyncMinutes))
+            ItemsSource = AppSettings.SyncIntervalLabels,
+            SelectedIndex = Math.Max(0, Array.IndexOf(AppSettings.SyncIntervalChoices,
+                AppSettings.NormalizeSyncMinutes(_settings.FeishuSyncMinutes)))
         };
         var syncAuto = new CheckBox
         {
-            Content = "开启定时同步",
+            Content = "开启定时检查",
             FontSize = 12,
             Foreground = Brush("#303542"),
             IsChecked = _settings.FeishuSyncEnabled,
@@ -1219,9 +1220,17 @@ public sealed class SettingsWindow : Window
         syncGrid.Children.Add(GroupLabel("② 同步方式"));
         var syncRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 2, 0, 0) };
         syncRow.Children.Add(syncAuto);
-        syncRow.Children.Add(new TextBlock { Text = "   间隔", FontSize = 12, Foreground = Brush("#5A6072"), VerticalAlignment = VerticalAlignment.Center });
+        syncRow.Children.Add(new TextBlock { Text = "   每", FontSize = 12, Foreground = Brush("#5A6072"), VerticalAlignment = VerticalAlignment.Center });
         syncRow.Children.Add(syncInterval);
         syncGrid.Children.Add(syncRow);
+        syncGrid.Children.Add(new TextBlock
+        {
+            Text = "到点只去飞书「看一眼」有没有新卡片或改动，不动本地数据；发现更新会在面板同步图标上亮红点，点一下才弹预览清单，勾哪条才同步哪条。",
+            FontSize = 11,
+            Foreground = Brush("#8A90A0"),
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 6, 0, 0)
+        });
 
         // ---- 作者签名：新建/编辑卡片时弹窗的默认名字，同步到两张表的「作者」列 ----
         syncGrid.Children.Add(GroupLabel("③ 作者签名"));
@@ -1242,7 +1251,7 @@ public sealed class SettingsWindow : Window
             _settings.FeishuBitableAppToken = syncAppBox.Text.Trim();
             _settings.FeishuBitableTableId = syncTableBox.Text.Trim();
             _settings.FeishuSyncEnabled = syncAuto.IsChecked == true;
-            _settings.FeishuSyncMinutes = new[] { 1, 5, 10, 30, 60 }[Math.Max(0, syncInterval.SelectedIndex)];
+            _settings.FeishuSyncMinutes = AppSettings.SyncIntervalChoices[Math.Max(0, syncInterval.SelectedIndex)];
             // 这一页打开后，签名弹窗可能已经把名字记住了（另一份设置实例写的文件）：
             // 用户没动过输入框就采用磁盘上的最新值，别把记住的签名又清空
             _settings.AuthorSignature = AppSettings.MergeSignature(signatureBox.Text, signatureAtLoad);
@@ -1299,16 +1308,9 @@ public sealed class SettingsWindow : Window
                     ConnectionTestDialog.Show(this, report, _settings);
                     return;
                 }
-                else if (_settings.FeishuSyncEnabled)
-                {
-                    // 勾了自动同步：直接全量落地，不弹窗
-                    var r = await FeishuBitable.SyncAsync(_settings, _host.Store);
-                    syncStatus.Text = r.Summary;
-                    if (r.Ok) _host.RefreshCards();
-                }
                 else
                 {
-                    // 没勾自动同步：先出预览，勾选哪条才同步哪条
+                    // v1.2.58 起「立即同步」一律先出预览清单，勾选哪条才同步哪条（定时检查也一样，不会自己落地）
                     syncBusy = false;
                     syncStatus.Text = await _host.PreviewFeishuSyncAsync();
                     syncStatus.Text += "　上次同步：" + DateTime.Now.ToString("MM-dd HH:mm");
@@ -1431,8 +1433,11 @@ public sealed class SettingsWindow : Window
         var last = _settings.FeishuLastSyncAt > 0
             ? DateTimeOffset.FromUnixTimeMilliseconds(_settings.FeishuLastSyncAt).ToLocalTime().ToString("MM-dd HH:mm")
             : "尚未同步";
-        var mode = _settings.FeishuBitableConfigured ? "正式表已就绪，直接读写" : "正式表位置还没填全";
-        return $"上次同步：{last}；{mode}；{(_settings.FeishuSyncEnabled ? "定时同步已开启" : "仅手动同步")}";
+        var mode = "正式表已就绪，直接读写";
+        var auto = _settings.FeishuSyncEnabled
+            ? $"每 {AppSettings.SyncIntervalText(_settings.FeishuSyncMinutes)} 自动查一次（有更新在面板点红点提醒，不会自己落地）"
+            : "仅手动同步";
+        return $"上次同步：{last}；{mode}；{auto}";
     }
 
     private string ResolveTenant()
