@@ -55,6 +55,10 @@ public partial class RichCardEditor : Window
         {
             Result = existing;
             DeleteBtn.Visibility = Visibility.Visible;
+            // 精确到分钟的更新时间：同一天多人改过时，靠这一行区分先后
+            TimeLine.Text = "更新于 " + existing.ExactTime;
+            TimeLine.ToolTip = existing.ExactTimeTip;
+            TimeLine.Visibility = Visibility.Visible;
             TitleBox.Text = existing.Title;
             Cat1Box.Text = existing.Cat1;
             Cat2Box.Text = existing.Cat2;
