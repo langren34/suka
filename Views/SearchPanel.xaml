@@ -329,7 +329,8 @@
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition x:Name="NavCol" Width="184" MinWidth="130" MaxWidth="300"/>
                     <ColumnDefinition x:Name="NavSplitCol" Width="8"/>
-                    <ColumnDefinition Width="*" MinWidth="308"/>
+                    <!-- 卡片区最小 308（展开导航时用）；收起导航后这条下限由代码放宽，窗口才能真的变窄 -->
+                    <ColumnDefinition x:Name="ListCol" Width="*" MinWidth="308"/>
                 </Grid.ColumnDefinitions>
 
                 <!-- 导航/卡片 分隔拖拽条 -->
