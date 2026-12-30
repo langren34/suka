@@ -89,8 +89,24 @@ public sealed class AppSettings
     /// <summary>正式表 table_id：人工校验过的数据，只读下发到本地</summary>
     public string FeishuBitableTableId { get; set; } = "";
 
-    /// <summary>待校验表 table_id：软件新建的卡片先上传到这里，等人工审核后再并入正式表</summary>
+    /// <summary>待校验表 table_id：软件新建的卡片先上传到这里，等人工审核后再并入正式表（仅两表模式使用）</summary>
     public string FeishuBitablePendingTableId { get; set; } = "";
+
+    /// <summary>两表模式：正式表只读，软件上传先进待校验表，等人工合并</summary>
+    public const string TableModeTwo = "two";
+
+    /// <summary>单表模式：只用正式表，新建与改动都由软件直接写进正式表</summary>
+    public const string TableModeSingle = "single";
+
+    /// <summary>
+    /// 表结构（v1.2.55）：two = 正式表 + 待校验表；single = 仅正式表。
+    /// 拉取、差量、状态、删除的处理两条模式完全一致，只有「上传写哪张表」不同。
+    /// </summary>
+    public string FeishuTableMode { get; set; } = TableModeTwo;
+
+    /// <summary>当前是不是只有正式表（不要待校验表）</summary>
+    [JsonIgnore]
+    public bool FeishuSingleTable => string.Equals(FeishuTableMode, TableModeSingle, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>开启定时同步</summary>
     public bool FeishuSyncEnabled { get; set; }
@@ -105,9 +121,10 @@ public sealed class AppSettings
     [JsonIgnore]
     public bool FeishuBitableConfigured => FeishuBitableAppToken.Length > 0 && FeishuBitableTableId.Length > 0;
 
-    /// <summary>两张表都已就位，才能做「上传待校验」这一步</summary>
+    /// <summary>可以做「上传」的条件：单表模式只要正式表；两表模式还要待校验表</summary>
     [JsonIgnore]
-    public bool FeishuBitableTwoWayConfigured => FeishuBitableConfigured && FeishuBitablePendingTableId.Length > 0;
+    public bool FeishuBitableTwoWayConfigured =>
+        FeishuBitableConfigured && (FeishuSingleTable || FeishuBitablePendingTableId.Length > 0);
 
     /// <summary>
     /// 作者签名：新建或编辑卡片保存时弹窗里的默认名字，同步到飞书两张表的「作者」列。
