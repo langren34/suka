@@ -90,6 +90,8 @@
             <StackPanel Grid.Column="0">
                 <TextBlock Text="标题" Style="{StaticResource FieldLabel}" />
                 <TextBox x:Name="TitleBox" Padding="8,7" FontSize="14" />
+                <TextBlock x:Name="TimeLine" FontSize="11" Foreground="#8A90A0" Margin="2,4,0,0"
+                           Visibility="Collapsed" />
             </StackPanel>
             <CheckBox x:Name="FavBox" Grid.Column="1" Content="☆ 收藏" VerticalAlignment="Bottom"
                       Margin="14,0,2,8" FontSize="13" />
