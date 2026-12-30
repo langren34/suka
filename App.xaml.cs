@@ -6147,6 +6147,69 @@ public partial class App : Application
             return;
         }
 
+        // 自测：主界面宽度适配（卡片列数 / 折叠导航时窗口跟着收），输出 shot_layout_*.png
+        if (e.Args.Contains("--demo-layout"))
+        {
+            mw.Dispatcher.BeginInvoke(new Action(async () =>
+            {
+                var report = new System.Text.StringBuilder();
+                var dir = Directory.GetCurrentDirectory();
+                // 面板失焦会自动隐藏，握手前先把它叫回到前台，否则 RenderTargetBitmap 抓到的是空白
+                async Task Snap(ChatSnippet.Views.SearchPanel p, string name)
+                {
+                    mw.DemoShowPanel();
+                    p.Activate();
+                    await Task.Delay(260);
+                    CaptureWindow(p, Path.Combine(dir, name));
+                }
+                try
+                {
+                    var panel = mw.DemoShowPanel();
+                    await Task.Delay(1000);
+                    if (panel == null) { report.AppendLine("面板没开，LAYOUT-TEST-FAIL"); return; }
+
+                    panel.ApplyNavCollapsed(false, save: false);
+                    panel.Width = 940;
+                    await Task.Delay(800);
+                    report.AppendLine($"宽940展开：窗口={panel.ActualWidth:0} 列表={panel.ListWidthForTest:0} 卡片={panel.ListCardWidthForTest:0} 列={panel.ListCardColsForTest}");
+                    await Snap(panel, "shot_layout_wide_open.png");
+
+                    panel.Width = 560;
+                    await Task.Delay(800);
+                    var fits = panel.ListCardWidthForTest + 12 <= panel.ListWidthForTest + 1;
+                    report.AppendLine($"宽560展开：窗口={panel.ActualWidth:0} 列表={panel.ListWidthForTest:0} 卡片={panel.ListCardWidthForTest:0} 列={panel.ListCardColsForTest} 不溢出={fits}");
+                    await Snap(panel, "shot_layout_narrow_open.png");
+
+                    panel.Width = 940;
+                    await Task.Delay(700);
+                    var listBefore = panel.ListWidthForTest;
+                    var winBefore = panel.ActualWidth;
+                    panel.ApplyNavCollapsed(true, save: false);
+                    await Task.Delay(800);
+                    report.AppendLine($"宽940收起：窗口 {winBefore:0}→{panel.ActualWidth:0} 列表 {listBefore:0}→{panel.ListWidthForTest:0} 卡片={panel.ListCardWidthForTest:0} 列={panel.ListCardColsForTest}");
+                    await Snap(panel, "shot_layout_wide_collapsed.png");
+
+                    panel.Width = 380;
+                    await Task.Delay(800);
+                    report.AppendLine($"宽380收起：窗口={panel.ActualWidth:0} 列表={panel.ListWidthForTest:0} 卡片={panel.ListCardWidthForTest:0}");
+                    await Snap(panel, "shot_layout_min_collapsed.png");
+
+                    panel.ApplyNavCollapsed(false, save: false);
+                    await Task.Delay(800);
+                    report.AppendLine($"展开回来：窗口={panel.ActualWidth:0} 列表={panel.ListWidthForTest:0} 卡片={panel.ListCardWidthForTest:0}");
+                    await Snap(panel, "shot_layout_back_open.png");
+                    report.AppendLine("LAYOUT-TEST-DONE");
+                }
+                catch (Exception ex) { report.AppendLine("异常: " + ex); }
+                finally
+                {
+                    File.WriteAllText(Path.Combine(dir, "layout_test.txt"), report.ToString());
+                    Current.Shutdown();
+                }
+            }), System.Windows.Threading.DispatcherPriority.Loaded);
+            return;
+        }
+
         // 自测：分类导航折叠 / 展开（截图 + 断言），输出 shot_nav_open.png / shot_nav_collapsed.png
         if (e.Args.Contains("--demo-nav-collapse"))
         {
