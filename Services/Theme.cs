@@ -12,6 +12,8 @@ public static class Theme
 {
     public const string Purple = "purple";
     public const string Blue = "blue";
+    public const string Teal = "teal";
+    public const string Orange = "orange";
 
     /// <summary>一套强调色：主色 / 悬停 / 按下 / 浅底 / 浅底悬停 / 深字 / 描边 / 卡片头部色带 / 色带分隔线</summary>
     public sealed record Scheme(string Id, string Label, string Note,
@@ -24,18 +26,33 @@ public static class Theme
     public static readonly Scheme SystemBlue = new(Blue, "Windows 11 蓝", "跟随系统控件的强调蓝，最像原生应用",
         "#0F6CBD", "#115EA3", "#0C3B5E", "#E8F1FA", "#D8E7F5", "#0E5C9D", "#C9DDF0", "#F5FAFE", "#E2EDF8");
 
-    public static IEnumerable<Scheme> All => new[] { Brand, SystemBlue };
+    /// <summary>v1.2.69 增补：青 / 橙两套，卡片密集时换色更容易一眼分辨</summary>
+    public static readonly Scheme TealScheme = new(Teal, "速卡青", "冷静的青绿，长时间看不累",
+        "#0E9587", "#0B7D71", "#096B61", "#E4F4F1", "#D2ECE7", "#0A6E64", "#C7E5E0", "#F4FBFA", "#DFF1EE");
+
+    public static readonly Scheme OrangeScheme = new(Orange, "速卡橙", "偏暖的橙，和卡片里的暖色提示不打架",
+        "#C2410C", "#A83808", "#8F3007", "#FBEBE3", "#F7DCCF", "#9A3208", "#F0D2C2", "#FDF6F2", "#F6E1D6");
+
+    public static IEnumerable<Scheme> All => new[] { Brand, SystemBlue, TealScheme, OrangeScheme };
 
     /// <summary>当前主题 id（settings.json 里存这个）</summary>
     public static string Current { get; private set; } = Purple;
 
-    public static Scheme Active =>
-        string.Equals(Current, Blue, StringComparison.OrdinalIgnoreCase) ? SystemBlue : Brand;
+    public static Scheme Active => ById(Current);
 
     public static string Normalize(string? id) =>
-        string.Equals(id, Blue, StringComparison.OrdinalIgnoreCase) ? Blue : Purple;
+        string.Equals(id, Blue, StringComparison.OrdinalIgnoreCase) ? Blue
+        : string.Equals(id, Teal, StringComparison.OrdinalIgnoreCase) ? Teal
+        : string.Equals(id, Orange, StringComparison.OrdinalIgnoreCase) ? Orange
+        : Purple;
 
-    public static Scheme ById(string? id) => Normalize(id) == Blue ? SystemBlue : Brand;
+    public static Scheme ById(string? id) => Normalize(id) switch
+    {
+        Blue => SystemBlue,
+        Teal => TealScheme,
+        Orange => OrangeScheme,
+        _ => Brand
+    };
 
     /// <summary>把主题写进应用级资源；重复调用即热切换，所有 DynamicResource 自动更新</summary>
     public static void Apply(string? id)
