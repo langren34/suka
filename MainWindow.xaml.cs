@@ -141,8 +141,20 @@ public partial class MainWindow : Window
             return "还没填 App ID / App Secret：填好后把应用加成表格协作者就能上传，不需要扫码。";
         if (!_settings.FeishuBitableConfigured)
             return "先填正式表 table_id，才有地方写入。";
-        var waiting = _store.Cards.Count(c => !c.SourceId.StartsWith("rec", StringComparison.Ordinal));
-        if (waiting == 0) return "本地没有还没写进正式表的卡片。";
+        // 待上传数不能只看本地记录号：表被清空/删行后本地还记着老记录号，会算成 0、点上去像没反应
+        int waiting;
+        _panel?.SetSyncBusy(true, "正在核对正式表…");
+        try
+        {
+            var (count, waitError) = await Services.FeishuBitable.CountUnsentAsync(_settings, _store);
+            if (waitError.Length > 0) return "上传前先核对表里的内容：" + waitError;
+            waiting = count;
+        }
+        finally
+        {
+            _panel?.SetSyncBusy(false);
+        }
+        if (waiting == 0) return "正式表里已经有这些卡（按记录号或卡片码对上了），没有待上传的。";
         var confirm = $"把本地 {Math.Min(waiting, 200)} 张卡片直接写入正式表？\n\n每张新建一行、状态「正常」，不经过人工复核。";
         if (!autoConfirm && MessageBox.Show(confirm, "写入正式表", MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK)
             return "";
