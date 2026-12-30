@@ -1336,29 +1336,11 @@ public sealed class SettingsWindow : Window
         async Task UploadAllAsync()
         {
             SaveSyncConfig();
-            if (!_settings.FeishuConnected) { syncStatus.Text = "还没填 App ID / App Secret：填好后把应用加成表格协作者就能上传，不需要扫码。"; return; }
-            if (!_settings.FeishuBitableConfigured)
-            {
-                syncStatus.Text = "先填正式表 table_id，才有地方写入。";
-                return;
-            }
-            var waiting = _host.Store.Cards.Count(c => !c.SourceId.StartsWith("rec", StringComparison.Ordinal));
-            if (waiting == 0)
-            {
-                syncStatus.Text = "本地没有还没写进正式表的卡片。";
-                return;
-            }
-            var confirm = $"把本地 {Math.Min(waiting, 200)} 张卡片直接写入正式表？\n\n每张新建一行、状态「正常」，不经过人工复核。";
-            if (MessageBox.Show(this, confirm, "写入正式表",
-                    MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK) return;
-
-            syncStatus.Text = "正在提交…";
-            var (pushed, failed, total, error) = await FeishuBitable.UploadAllAsync(_settings, _host.Store);
-            var done = $"已写入 {pushed} 张到正式表";
-            syncStatus.Text = failed == 0
-                ? done + (total >= 200 ? "（单轮上限 200，可再点一次继续）" : "")
-                : $"提交 {pushed} 张成功，{failed} 张失败：{error}";
-            _host.RefreshCards();
+            // v1.2.59 起与首页「批量上传」按钮共用同一份实现（确认框、忙碌状态、结果文案都在 MainWindow 里）
+            syncStatus.Text = "正在检查本地待上传的卡片…";
+            var text = await _host.UploadAllToFeishuAsync();
+            syncStatus.Text = text.Length > 0 ? text : "已取消，没有写入。";
+            if (text.Length > 0) _host.RefreshCards();
         }
         var openTable = OutlineButton("打开表格", () =>
         {
