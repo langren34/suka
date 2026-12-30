@@ -2733,7 +2733,6 @@ public partial class App : Application
         var mw = new MainWindow();
         // 强调色主题（紫 / Win11 蓝）在建任何窗口前落到应用资源，之后切换走 Theme.Apply 热更新
         Services.Theme.Apply(mw.Settings.AccentTheme);
-        Services.UiTuner.Load();   // 界面调参存档（ui-theme.json）先读，面板构造时直接把几何/字号落进资源
         if (e.Args.Contains("--accent-blue")) Services.Theme.Apply(Services.Theme.Blue);   // 截图/演示用：强制蓝色主题
         if (e.Args.Contains("--accent-purple")) Services.Theme.Apply(Services.Theme.Purple);
         MainWindow = mw;
@@ -6248,70 +6247,6 @@ public partial class App : Application
             return;
         }
 
-        // 自测：界面调参（v1.2.68）。面板 + 调参窗各抓一张，再演示两套参数下的面板，输出 tuner_test.txt
-        if (e.Args.Contains("--demo-tuner"))
-        {
-            mw.Dispatcher.BeginInvoke(new Action(async () =>
-            {
-                var report = new System.Text.StringBuilder();
-                var dir = Directory.GetCurrentDirectory();
-                // 面板失焦会隐藏，抓图前先叫回前台；调参期间面板已被 pin 住，这里只是保险
-                async Task TunerShot(ChatSnippet.Views.SearchPanel p, string name)
-                {
-                    p.Activate();
-                    await Task.Delay(260);
-                    CaptureWindow(p, Path.Combine(dir, name));
-                }
-                try
-                {
-                    var panel = mw.DemoShowPanel();
-                    await Task.Delay(1000);
-                    if (panel == null) { report.AppendLine("面板没开，TUNER-FAIL"); return; }
-                    panel.ApplyNavCollapsed(false, save: false);
-                    panel.Width = 940;
-                    await Task.Delay(500);
-                    panel.OpenUiTuner();
-                    await Task.Delay(800);
-
-                    var tuner = Application.Current.Windows.OfType<ChatSnippet.Views.UiTunerWindow>().FirstOrDefault();
-                    if (tuner == null) { report.AppendLine("调参窗没开，TUNER-FAIL"); return; }
-                    await TunerShot(panel, "shot_tuner_panel_default.png");
-                    if (tuner.IsLoaded) CaptureWindow(tuner, Path.Combine(dir, "shot_tuner_window.png"));
-
-                    // 参数只是演示用，抓到图就还原，不写进存档
-                    var keep = (Services.UiTuner.CardRadius, Services.UiTuner.CardGap, Services.UiTuner.StrokePercent,
-                                Services.UiTuner.TitleSize, Services.UiTuner.BodySize, Services.UiTuner.PanelWidth);
-                    Services.UiTuner.CardRadius = 16; Services.UiTuner.CardGap = 6; Services.UiTuner.StrokePercent = 38;
-                    Services.UiTuner.TitleSize = 15; Services.UiTuner.BodySize = 13;
-                    panel.ApplyTunerResources();
-                    await Task.Delay(500);
-                    await TunerShot(panel, "shot_tuner_big.png");
-                    report.AppendLine($"圆角16 间距6 描边38% 标题15 正文13：卡片={panel.ListCardWidthForTest:0} 列={panel.ListCardColsForTest}");
-
-                    Services.UiTuner.CardRadius = 2; Services.UiTuner.CardGap = 20; Services.UiTuner.StrokePercent = 10;
-                    Services.UiTuner.TitleSize = 12; Services.UiTuner.BodySize = 11;
-                    panel.ApplyTunerResources();
-                    await Task.Delay(500);
-                    await TunerShot(panel, "shot_tuner_tight.png");
-                    report.AppendLine($"圆角2 间距20 描边10% 标题12 正文11：卡片={panel.ListCardWidthForTest:0} 列={panel.ListCardColsForTest}");
-
-                    (Services.UiTuner.CardRadius, Services.UiTuner.CardGap, Services.UiTuner.StrokePercent,
-                     Services.UiTuner.TitleSize, Services.UiTuner.BodySize, Services.UiTuner.PanelWidth) = keep;
-                    panel.ApplyTunerResources();
-                    await Task.Delay(400);
-                    report.AppendLine("已还原到默认参数");
-                    report.AppendLine("TUNER-TEST-DONE");
-                }
-                catch (Exception ex) { report.AppendLine("异常: " + ex); }
-                finally
-                {
-                    File.WriteAllText(Path.Combine(dir, "tuner_test.txt"), report.ToString());
-                    Current.Shutdown();
-                }
-            }), System.Windows.Threading.DispatcherPriority.Loaded);
-            return;
-        }
-
         if (e.Args.Contains("--demo-panel"))
         {
             mw.Dispatcher.BeginInvoke(new Action(async () =>
@@ -6325,22 +6260,6 @@ public partial class App : Application
                 catch (Exception ex) { Log("面板演示失败: " + ex); }
                 finally { Current.Shutdown(); }
             }), System.Windows.Threading.DispatcherPriority.Loaded);
-        }
-
-        // 界面调参（v1.2.68）：正常使用入口 --dev-ui，起面板并把调参窗摆在旁边；不退出，调完直接关窗即可
-        if (e.Args.Contains("--dev-ui"))
-        {
-            mw.Dispatcher.BeginInvoke(new Action(async () =>
-            {
-                try
-                {
-                    var panel = mw.DemoShowPanel();
-                    await Task.Delay(700);
-                    panel?.OpenUiTuner();
-                }
-                catch (Exception ex) { Log("调参窗打开失败: " + ex); }
-            }), System.Windows.Threading.DispatcherPriority.Loaded);
-            return;
         }
 
         // 自测辅助：把「当前系统剪贴板」采集进临时库并报告类型。
