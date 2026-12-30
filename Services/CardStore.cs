@@ -301,6 +301,24 @@ public sealed class CardStore
         if (cached != null && !ReferenceEquals(cached, card)) cached.PendingRecordId = card.PendingRecordId;
     }
 
+    /// <summary>
+    /// 只改「这张卡在正式表里的记录号」（单表模式上传后立刻挂上，下次改动直接覆盖同一行）：
+    /// 不算内容变更，不动更新时间。
+    /// </summary>
+    public void SetSourceId(Card card, string recordId)
+    {
+        card.SourceId = recordId ?? "";
+        if (card.Id <= 0) return;
+        using var c = Open();
+        using var cmd = c.CreateCommand();
+        cmd.CommandText = "UPDATE cards SET source_id=$s WHERE id=$id";
+        cmd.Parameters.AddWithValue("$s", card.SourceId);
+        cmd.Parameters.AddWithValue("$id", card.Id);
+        cmd.ExecuteNonQuery();
+        var cached = Cards.FirstOrDefault(x => x.Id == card.Id);
+        if (cached != null && !ReferenceEquals(cached, card)) cached.SourceId = card.SourceId;
+    }
+
     /// <summary>自测用：直接读库里的收藏值，确认写盘生效</summary>
     public bool FavoriteInDb(long id)
     {
