@@ -81,6 +81,15 @@ public partial class SearchPanel : Window
         ClipList.Tag = 292d;
         CardsList.SizeChanged += (_, _) => UpdateListCardWidth(CardsList);
         ClipList.SizeChanged += (_, _) => UpdateListCardWidth(ClipList);
+
+        // 固定外观（v1.2.71 起不再提供界面调参）：卡片几何/字号/描边先落到窗口资源上，模板里都是 DynamicResource，直接就位
+        Services.UiLayout.ApplyResources(Resources);
+        Services.UiLayout.ApplyAccent();
+        // 竖长窄面板：起窗口时分类导航收着，宽度按固定值来；展开时由 RestoreNavState / ApplyNavCollapsed 把那段宽度加回去
+        Height = Services.UiLayout.PanelHeight;
+        ApplyNavCollapsed(true, save: false, resizeWindow: false);
+        Width = Math.Max(WindowMinWidthCollapsed, Services.UiLayout.PanelWidth);
+        _windowWidthWithNav = WindowMinWidthExpanded;
     }
 
     /// <summary>
@@ -96,12 +105,14 @@ public partial class SearchPanel : Window
         var avail = list.ActualWidth - 10;   // 给右侧滚动条让位
         if (avail < 170) avail = list.ActualWidth;
         if (avail < 140) return;
-        const double gap = 12;   // 卡片自身右外边距，也是列间距
+        var gap = Math.Max(0, Services.UiLayout.CardGap);   // 卡片自身右外边距，也是列间距
+        var maxCardW = Services.UiLayout.CardMaxWidth;
+        var maxCols = Math.Clamp(Services.UiLayout.MaxCols, 1, 2);
         const double minCol = 240;
-        var cols = Math.Min(2, Math.Max(1, (int)Math.Floor((avail + gap) / (minCol + gap))));
+        var cols = Math.Min(maxCols, Math.Max(1, (int)Math.Floor((avail + gap) / (minCol + gap))));
         if (cols == 2 && Math.Floor(avail / 2) - gap - 1 < minCol) cols = 1; // 每列不到 240 就别硬塞两列
         var w = Math.Floor(avail / cols) - gap - 1;
-        if (w > 460) w = 460;                    // 单列也不横贯整个宽面板
+        if (w > maxCardW) w = maxCardW;          // 单列也不横贯整个宽面板（调参窗可改）
         if (w < 160) w = 160;                    // 极窄兜底，至少还能看清标题
         if (list.Tag is double old && Math.Abs(old - w) < 1) return;
         list.Tag = w;
@@ -166,7 +177,19 @@ public partial class SearchPanel : Window
     internal void RestoreNavState(AppSettings s)
     {
         if (s.NavWidth >= 130 && s.NavWidth <= 300) _navWidth = s.NavWidth;
+        // 面板是竖长窄条：上次收着导航就以 384 起窗口；上次展开着，宽度必须够展开态下限（560 + 导航列），
+        // 否则 560 的下限会把窗口顶回去，看着像没记住
         ApplyNavCollapsed(s.NavCollapsed, save: false, resizeWindow: false);
+        if (s.NavCollapsed)
+        {
+            Width = Math.Max(WindowMinWidthCollapsed, Services.UiLayout.PanelWidth);
+            _windowWidthWithNav = WindowMinWidthExpanded;
+        }
+        else
+        {
+            Width = Math.Min(WindowMaxWidth, Math.Max(WindowMinWidthExpanded, Services.UiLayout.PanelWidth + _navWidth + 8));
+            _windowWidthWithNav = Width;
+        }
     }
 
     /// <summary>
