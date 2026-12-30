@@ -38,7 +38,7 @@ public static class ReadViewerWindow
         Func<Task<bool>> copy, Action<Window>? paste, Action<Window> edit)
     {
         var title = string.IsNullOrWhiteSpace(card.Title) ? "未命名卡片" : card.Title;
-        var meta = new List<string> { card.RelativeTime };
+        var meta = new List<string> { "更新于 " + card.ExactTime };
         var path = card.CategoryPath;
         if (!string.IsNullOrWhiteSpace(path)) meta.Add(path);
         if (card.Favorite) meta.Add("★ 已收藏");
