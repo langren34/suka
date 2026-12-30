@@ -3,7 +3,9 @@ using ChatSnippet.Services;
 
 namespace ChatSnippet.Views;
 
-/// <summary>卡片编辑器里的「上传」动作：把当前卡片提交到飞书待校验表，等人工审核。</summary>
+/// <summary>
+/// 卡片编辑器里的「上传」动作：两表模式提交到待校验表等人工审核；单表模式直接写进正式表。
+/// </summary>
 internal static class CardUpload
 {
     public static async Task UploadAsync(Window owner, CardStore store, Card card)
@@ -15,9 +17,11 @@ internal static class CardUpload
                 "无法上传", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
-        if (settings.FeishuBitablePendingTableId.Trim().Length == 0)
+        if (!settings.FeishuBitableTwoWayConfigured)
         {
-            MessageBox.Show(owner, "还没有填待校验表 table_id：设置 → 连接器 → 多维表格同步。",
+            MessageBox.Show(owner, settings.FeishuSingleTable
+                    ? "还没有填正式表 table_id：设置 → 连接器 → 多维表格同步。"
+                    : "还没有填待校验表 table_id：设置 → 连接器 → 多维表格同步。",
                 "无法上传", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
@@ -25,13 +29,13 @@ internal static class CardUpload
         try
         {
             var (ok, message) = await FeishuBitable.UploadCardAsync(settings, store, card);
-            App.Log((ok ? "上传待校验成功：" : "上传待校验失败：") + message);
+            App.Log((ok ? "上传成功：" : "上传失败：") + message);
             MessageBox.Show(owner, message, ok ? "上传结果" : "上传失败",
                 MessageBoxButton.OK, ok ? MessageBoxImage.Information : MessageBoxImage.Warning);
         }
         catch (Exception ex)
         {
-            App.Log("上传待校验异常：" + ex);
+            App.Log("上传异常：" + ex);
             MessageBox.Show(owner, "上传异常：" + ex.Message, "上传失败", MessageBoxButton.OK, MessageBoxImage.Error);
         }
     }
