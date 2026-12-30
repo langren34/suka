@@ -265,6 +265,20 @@ public sealed class Card : INotifyPropertyChanged
         }
     }
 
+    /// <summary>精确更新时间到分钟：打开卡片、阅览框、编辑页用它（同一天多人改动靠它区分）</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string ExactTime => UpdatedAt.ToString("yyyy-MM-dd HH:mm");
+
+    /// <summary>悬停提示：带秒，方便核对谁先谁后</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string ExactTimeTip => "更新于 " + UpdatedAt.ToString("yyyy-MM-dd HH:mm:ss");
+
+    /// <summary>列表卡片右上角的时间：当年显示 MM-dd HH:mm，跨年补年份；位置窄时由模板省略</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string TimeText => UpdatedAt.Year == DateTime.Now.Year
+        ? UpdatedAt.ToString("MM-dd HH:mm")
+        : UpdatedAt.ToString("yyyy-MM-dd HH:mm");
+
     private string? _fullPreviewCache;
 
     /// <summary>完整预览文本（不截断），供悬停滚动播放使用；首次计算后缓存，避免每次刷新重建字符串</summary>
