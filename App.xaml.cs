@@ -6474,6 +6474,25 @@ public partial class App : Application
             catch (Exception ex) { Log("编辑器演示失败: " + ex); }
         }
 
+        // 自测：打开已有卡片的编辑器并截图，核对「更新于 yyyy-MM-dd HH:mm」这一行
+        if (e.Args.Contains("--demo-editor-time"))
+        {
+            mw.Dispatcher.BeginInvoke(new Action(async () =>
+            {
+                try
+                {
+                    mw.SeedRichDemo();
+                    mw.OpenEditor(mw.LastDemoCard);
+                    var editor = Current.Windows.OfType<Views.RichCardEditor>().FirstOrDefault();
+                    if (editor == null) { Log("编辑器时间截图：窗口没开"); return; }
+                    await Task.Delay(900);
+                    CaptureWindow(editor, Path.Combine(Directory.GetCurrentDirectory(), "shot_editor_time.png"));
+                }
+                catch (Exception ex) { Log("编辑器时间截图失败: " + ex); }
+                finally { Current.Shutdown(); }
+            }), System.Windows.Threading.DispatcherPriority.Loaded);
+        }
+
         // 演示：宣传用编辑器截图（富文本标题 + 列表 + 超链接），输出 shot_promo_editor.png
         if (e.Args.Contains("--demo-editor-promo"))
         {
