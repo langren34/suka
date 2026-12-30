@@ -597,6 +597,24 @@ public static class FeishuBitable
         return new Result { Ok = true, Note = string.Join("；", notes) };
     }
 
+    /// <summary>读一条记录的字段（直接按 record_id 取，不走 search 索引，写得马上就能读回来）</summary>
+    public static async Task<(JsonElement Fields, string Error)> GetRecordAsync(AppSettings settings, string token, string tableId, string recordId)
+    {
+        var app = settings.FeishuBitableAppToken.Trim();
+        var table = (tableId ?? "").Trim();
+        var id = (recordId ?? "").Trim();
+        if (app.Length == 0 || table.Length == 0 || id.Length == 0) return (default, "参数不全");
+        var (doc, error) = await CallAsync(HttpMethod.Get, $"{Api}{app}/tables/{table}/records/{id}", token, null);
+        if (doc == null) return (default, error);
+        using (doc)
+        {
+            if (!doc.RootElement.TryGetProperty("data", out var data) || !data.TryGetProperty("record", out var rec)
+                || !rec.TryGetProperty("fields", out var fields))
+                return (default, "返回里没有记录");
+            return (fields.Clone(), "");
+        }
+    }
+
     /// <summary>读出指定表里的全部记录</summary>
     public static async Task<(List<(string Id, JsonElement Fields)> Items, string Error)> ListAsync(AppSettings settings, string token, string tableId)
     {
@@ -776,10 +794,12 @@ public static class FeishuBitable
         public string Json { get; init; } = "";
         public string Author { get; init; } = "";
         /// <summary>按 JSON 重建出来的富文本包（XamlPackage base64）；图片已落地本地，空表示这张卡不是富文本</summary>
-        public string RichXaml { get; init; } = "";
-        public List<ContentBlock>? Blocks { get; init; }
+        public string RichXaml { get; set; } = "";
+        public List<ContentBlock>? Blocks { get; set; }
         public DateTime When { get; init; }
         public Card? Local { get; init; }
+        /// <summary>v1.2.56：本地图片文件丢了，这条只是补图，正文没变</summary>
+        public bool Repair { get; init; }
 
         /// <summary>预览窗口勾选状态</summary>
         public bool Selected { get; set; } = true;
@@ -822,12 +842,13 @@ public static class FeishuBitable
                 card.Cat2 = item.Cat2;
                 card.Cat3 = item.Cat3;
                 card.KeywordsRaw = item.Keywords;
-                if (bodyChanged)
+                if (bodyChanged || item.Repair)
                 {
                     card.PlainText = item.Body;
                     // 从飞书拉回来的正文一律用「按 JSON 重建的富文本包」：字号/字色/图片位置都在，
                     // 重建不出来（老记录没有 rich 结构）才退回纯文本块
-                    card.RichXaml = item.RichXaml;
+                    // 纯补图的情况正文没动，别把原来能显示的富文本清空
+                    if (bodyChanged || item.RichXaml.Length > 0) card.RichXaml = item.RichXaml;
                     card.Blocks = item.Blocks is { Count: > 0 }
                         ? item.Blocks
                         : new List<ContentBlock> { new() { Type = "text", Content = item.Body } };
@@ -867,14 +888,33 @@ public static class FeishuBitable
         return (created, updated, removed);
     }
 
-    /// <summary>拉正式表算差量，不落地：手动同步拿这份清单给预览窗口勾选</summary>
+    /// <summary>v1.2.56：这一轮同步顺带清了几个没人引用的图片缓存（给日志/结果用）</summary>
+    public static string LastCacheCleanup { get; private set; } = "";
+
+    /// <summary>待落地的一条：先判断要不要，再只为它下载图片、重建富文本</summary>
+    private sealed class PendingPull
+    {
+        public ChangeItem Item = new();
+        public string Json = "";
+        public List<ContentBlock>? Blocks;
+        public List<(int Para, ContentBlock Block)> Images = new();
+        public List<(string Name, string Url, string Token)> Attachments = new();
+    }
+
+    /// <summary>
+    /// 拉正式表算差量，不落地：手动同步拿这份清单给预览窗口勾选。
+    /// v1.2.56 改成两遍：第一遍只读字段算「要不要」（标题/正文/更新时间/状态，纯本地计算），
+    /// 第二遍只为真要落地的条目下载图片、重建富文本——内容没变的行不再白下 12 MB 图片。
+    /// </summary>
     public static async Task<(List<ChangeItem> Items, int Scanned, string Error)> FetchAsync(AppSettings settings, CardStore store)
     {
         var changes = new List<ChangeItem>();
-        var imageWarning = "";
         LastImageWarning = "";
         var (token, err) = await EnsureTokenAsync(settings);
         if (token.Length == 0) return (changes, 0, err);
+
+        // 先照上一轮落地后的本地库清一遍没人用的图片（老版本按时间戳命名，同步一次就多一整套副本）
+        LastCacheCleanup = "";
 
         var (rows, listError) = await ListAsync(settings, token, settings.FeishuBitableTableId.Trim());
         if (listError.Length > 0) return (changes, 0, "读取正式表失败：" + listError);
@@ -886,18 +926,18 @@ public static class FeishuBitable
 
         LastStateWarning = "";
         var oddStates = new List<string>();
+        var pending = new List<PendingPull>();
 
+        // ===== 第一遍：便宜的判断，不碰网络 =====
         foreach (var (id, fields) in rows)
         {
             var code = Text(fields, FCode).Trim();
             var state = StateOf(fields);
-            // 正式表只该有「正常 / 已删除」：其它值（比如复制行带过来的「待校验」）按正常处理，但记一笔提醒人工去改
             if (state.Length > 0 && !IsDeletedState(state) && state != "正常") oddStates.Add(state);
             var match = store.FindByUid(code) ?? (bySource.TryGetValue(id, out var byId) ? byId : null);
             var title = Text(fields, FTitle);
             var author = Text(fields, FAuthor).Trim();
             var rawBody = Text(fields, FBody);
-            // 正文列现在直接放 JSON；老表里可能还有独立的「正文JSON」列，两处都认
             var json = Text(fields, FJson);
             if (json.Length == 0 && rawBody.TrimStart().StartsWith("{", StringComparison.Ordinal)) json = rawBody;
             var body = rawBody;
@@ -915,36 +955,136 @@ public static class FeishuBitable
             }
 
             List<ContentBlock>? blocks = null;
-            var richXaml = "";
+            List<(int Para, ContentBlock Block)> imgMeta = new();
             if (json.Length > 0)
             {
-                var parsed = FeishuCardJson.ParseEx(json, out var imgMeta);
+                var parsed = FeishuCardJson.ParseEx(json, out var meta);
                 blocks = parsed.Blocks;
+                imgMeta = meta;
                 if (parsed.Plain.Length > 0) body = parsed.Plain; // 本地正文只存纯文本，JSON 留在飞书侧
+            }
 
-                // 附件字段里的图片按预签名地址拉回本地，填回正文里对应位置（不再统统堆到末尾）
-                var attachments = ReadAttachments(fields, FImages);
-                if (attachments.Count > 0)
+            if (match == null)
+            {
+                pending.Add(new PendingPull
                 {
-                    blocks ??= new List<ContentBlock>();
-                    foreach (var (name, url, fileToken) in attachments)
+                    Json = json,
+                    Blocks = blocks,
+                    Images = imgMeta,
+                    Attachments = ReadAttachments(fields, FImages),
+                    Item = new ChangeItem
                     {
-                        // 附件给的 tmp_url 是「批量取临时下载地址」的接口，先带 token 换出真正的预签名直链
-                        var (direct, resolveError) = await FeishuMedia.ResolveDownloadUrlAsync(url, token);
+                        Kind = "new", RecordId = id, Code = code, Title = title, Cat1 = Text(fields, FCat1),
+                        Cat2 = Text(fields, FCat2), Cat3 = Text(fields, FCat3), Keywords = Text(fields, FKeys),
+                        Body = body, Json = json, Blocks = blocks, When = when, Author = author
+                    }
+                });
+                continue;
+            }
+
+            var justPromoted = match.PendingRecordId.Length > 0; // 待校验 → 正式表
+            var textChanged = title != match.Title || body != (match.PlainText ?? "");
+            // 本地图片文件被清掉了（换电脑、手滑删目录、老版本清理误伤）：正文没变也得补回来
+            var repair = HasMissingImages(match);
+            if (justPromoted || repair || (when > match.UpdatedAt.AddSeconds(1) && textChanged))
+                pending.Add(new PendingPull
+                {
+                    Json = json,
+                    Blocks = blocks,
+                    Images = imgMeta,
+                    Attachments = ReadAttachments(fields, FImages),
+                    Item = new ChangeItem
+                    {
+                        Kind = "update", RecordId = id, Code = code, Title = title, Cat1 = Text(fields, FCat1),
+                        Cat2 = Text(fields, FCat2), Cat3 = Text(fields, FCat3), Keywords = Text(fields, FKeys),
+                        Body = body, Json = json, Blocks = blocks, When = when, Author = author, Local = match, Repair = repair
+                    }
+                });
+        }
+
+        // ===== 第二遍：只为待落地的条目取图（4 路并发），再重建富文本 =====
+        if (pending.Count > 0) await FillMediaAsync(pending, token);
+        foreach (var p in pending) changes.Add(p.Item);
+
+        if (oddStates.Count > 0)
+        {
+            var kinds = string.Join("、", oddStates.Distinct().Take(4));
+            LastStateWarning = $"正式表里有 {oddStates.Count} 行状态不是「正常 / 已删除」（出现了：{kinds}），" +
+                               "已按正常处理；建议在飞书里把这些行改成「正常」，免得以后分不清哪行已入库。";
+        }
+        return (changes, rows.Count, "");
+    }
+
+    /// <summary>本地卡片里的图片文件还在不在（有一张丢了就算缺）</summary>
+    private static bool HasMissingImages(Card card)
+    {
+        foreach (var block in card.Blocks)
+        {
+            if (block.Type != "img" || string.IsNullOrWhiteSpace(block.Src)) continue;
+            var src = block.Src;
+            if (src.StartsWith("data:", StringComparison.OrdinalIgnoreCase)) continue;
+            try { if (!File.Exists(src)) return true; }
+            catch { return true; }
+        }
+        return false;
+    }
+
+    /// <summary>本地卡片里还在引用的图片文件名（清缓存用）</summary>
+    private static HashSet<string> ReferencedAssetNames(CardStore store)
+    {
+        var keep = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var card in store.Cards)
+        {
+            foreach (var block in card.Blocks)
+            {
+                if (block.Type != "img" || string.IsNullOrWhiteSpace(block.Src)) continue;
+                try { keep.Add(Path.GetFileName(block.Src)); } catch { /* 路径怪就跳过 */ }
+            }
+        }
+        return keep;
+    }
+
+    /// <summary>给待落地的条目下载附件图片（并发 4 路），然后把富文本按 JSON 重建</summary>
+    private static async Task FillMediaAsync(List<PendingPull> pending, string token)
+    {
+        var slots = new SemaphoreSlim(4);
+        var warnings = new System.Collections.Concurrent.ConcurrentBag<string>();
+        var tasks = new List<Task>();
+        foreach (var p in pending)
+        {
+            tasks.Add(Task.Run(async () =>
+            {
+                var downloaded = new List<(string Name, string Path, string Token)>();
+                foreach (var att in p.Attachments)
+                {
+                    await slots.WaitAsync();
+                    try
+                    {
+                        var (direct, resolveError) = await FeishuMedia.ResolveDownloadUrlAsync(att.Url, token);
                         if (direct.Length == 0)
                         {
-                            imageWarning = resolveError;
-                            App.Log($"同步图片失败（换直链）{name}：{resolveError}");
+                            warnings.Add($"换直链失败 {att.Name}：{resolveError}");
+                            App.Log($"同步图片失败（换直链）{att.Name}：{resolveError}");
                             continue;
                         }
-                        var (path, downloadError) = await FeishuMedia.DownloadAsync(direct, AssetsDir, name);
+                        var (path, downloadError) = await FeishuMedia.DownloadAsync(direct, AssetsDir, att.Name, att.Token);
                         if (path.Length == 0)
                         {
-                            imageWarning = downloadError;
-                            App.Log($"同步图片失败（下载）{name}：{downloadError}");
+                            warnings.Add($"下载失败 {att.Name}：{downloadError}");
+                            App.Log($"同步图片失败（下载）{att.Name}：{downloadError}");
                             continue;
                         }
+                        downloaded.Add((att.Name, path, att.Token));
+                    }
+                    finally { slots.Release(); }
+                }
 
+                var blocks = p.Blocks;
+                if (downloaded.Count > 0)
+                {
+                    blocks ??= new List<ContentBlock>();
+                    foreach (var (name, path, fileToken) in downloaded)
+                    {
                         // 优先按 file_token 找占位块，其次按文件名；找不到才追加到末尾
                         var slot = blocks.FirstOrDefault(b => b.Type == "img" && string.IsNullOrEmpty(b.Src)
                             && ((fileToken.Length > 0 && b.Token == fileToken)
@@ -957,56 +1097,36 @@ public static class FeishuBitable
                         }
                         blocks.Add(new ContentBlock { Type = "img", Src = path });
                     }
-
                     // 没拉下来的图会留下空 Src 的占位块，删掉免得界面出现空图
                     blocks.RemoveAll(b => b.Type == "img" && string.IsNullOrEmpty(b.Src));
+                    p.Item.Blocks = blocks;
                 }
 
-                // 没有上传权限时图片是以 data URL 内嵌在 JSON 里的，这里落成本地文件
+                // 没有上传权限时图片是以 data URL 内嵌在 JSON 里的，这里落成本地文件（按内容哈希命名，重复的不再写盘）
                 if (blocks != null)
                     for (var i = 0; i < blocks.Count; i++)
                     {
                         var b = blocks[i];
                         if (b.Type != "img" || b.Src == null || !b.Src.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
                             continue;
-                        var (path, _) = await FeishuMedia.DownloadAsync(b.Src, AssetsDir, $"内嵌图片{i + 1}.jpg");
-                        if (path.Length > 0) b.Src = path;
+                        await slots.WaitAsync();
+                        try
+                        {
+                            var (path, _) = await FeishuMedia.DownloadAsync(b.Src, AssetsDir, $"内嵌图片{i + 1}.jpg");
+                            if (path.Length > 0) b.Src = path;
+                        }
+                        finally { slots.Release(); }
                     }
 
                 // 图片都落地之后再按 JSON 重建富文本包：字号/字色/底色/加粗斜体/链接/列表/图片位置一起还原
-                richXaml = FeishuCardJson.RebuildRich(json, imgMeta) ?? "";
-            }
-
-            if (match == null)
-            {
-                changes.Add(new ChangeItem
-                {
-                    Kind = "new", RecordId = id, Code = code, Title = title, Cat1 = Text(fields, FCat1),
-                    Cat2 = Text(fields, FCat2), Cat3 = Text(fields, FCat3), Keywords = Text(fields, FKeys),
-                    Body = body, Json = json, Blocks = blocks, RichXaml = richXaml, When = when, Author = author
-                });
-                continue;
-            }
-
-            var justPromoted = match.PendingRecordId.Length > 0; // 待校验 → 正式表
-            var textChanged = title != match.Title || body != (match.PlainText ?? "");
-            if (justPromoted || (when > match.UpdatedAt.AddSeconds(1) && textChanged))
-                changes.Add(new ChangeItem
-                {
-                    Kind = "update", RecordId = id, Code = code, Title = title, Cat1 = Text(fields, FCat1),
-                    Cat2 = Text(fields, FCat2), Cat3 = Text(fields, FCat3), Keywords = Text(fields, FKeys),
-                    Body = body, Json = json, Blocks = blocks, RichXaml = richXaml, When = when, Author = author, Local = match
-                });
+                p.Item.RichXaml = p.Json.Length > 0 ? (FeishuCardJson.RebuildRich(p.Json, p.Images) ?? "") : "";
+            }));
         }
-        LastImageWarning = imageWarning;
-        if (oddStates.Count > 0)
-        {
-            var kinds = string.Join("、", oddStates.Distinct().Take(4));
-            LastStateWarning = $"正式表里有 {oddStates.Count} 行状态不是「正常 / 已删除」（出现了：{kinds}），" +
-                               "已按正常处理；建议在飞书里把这些行改成「正常」，免得以后分不清哪行已入库。";
-        }
-        return (changes, rows.Count, "");
+        try { await Task.WhenAll(tasks); } catch (Exception ex) { App.Log("同步取图异常：" + ex.Message); }
+        slots.Dispose();
+        if (!warnings.IsEmpty) LastImageWarning = string.Join("；", warnings.Take(3));
     }
+
 
     /// <summary>
     /// 单卡上传（卡片编辑器里的「上传」按钮）。
@@ -1319,6 +1439,16 @@ public static class FeishuBitable
             : store.Cards.Count(c => !string.IsNullOrWhiteSpace(c.PendingRecordId) && !c.SourceId.StartsWith("rec", StringComparison.Ordinal));
 
         var notes = new List<string>();
+        // 顺手清掉没人引用的图片缓存（老版本每回合同步都新建一整套时间戳副本）。
+        // 只认真正的卡片库：自测 / 临时库跑到这里不能拿它当依据，否则会把正式库里在用的图删掉。
+        LastCacheCleanup = "";
+        var mainDb = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "ChatSnippet", "cards.db");
+        if (store.Cards.Count > 0 && string.Equals(Path.GetFullPath(store.DatabasePath), Path.GetFullPath(mainDb), StringComparison.OrdinalIgnoreCase))
+        {
+            var (cleaned, freedBytes) = FeishuMedia.CleanupAssets(AssetsDir, ReferencedAssetNames(store));
+            if (cleaned > 0) LastCacheCleanup = $"清理了 {cleaned} 个没用的图片缓存（{freedBytes / 1048576.0:0.0} MB）";
+        }
+        if (LastCacheCleanup.Length > 0) notes.Add(LastCacheCleanup);
         if (LastImageWarning.Length > 0) notes.Add("部分图片没拉下来：" + LastImageWarning);
         if (LastStateWarning.Length > 0) notes.Add(LastStateWarning);
         if (notes.Count > 0) result.Note = string.Join("；", notes);
@@ -1420,7 +1550,7 @@ public static class FeishuBitable
     }
 
     private static string TableLinkHelp() =>
-        "表格地址形如 https://example.feishu.cn/base/bascnXXXXXXXXXX01?table=tblXXXXXXXXXXXX01 ：base/ 后面那段是 app_token，table= 后面那段是 table_id。"
+        "表格地址形如 https://xxx.feishu.cn/base/bascnXXXXXXXXXX01?table=tblXXXXXXXXXXXX01 ：base/ 后面那段是 app_token，table= 后面那段是 table_id。"
         + "两段必须来自同一张多维表格；正式表、待校验表各点开自己的页签，分别复制带 table= 的完整地址粘进去。";
 
     private static string TablePermHelp() =>
