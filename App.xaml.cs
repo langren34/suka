@@ -5994,6 +5994,71 @@ public partial class App : Application
 
         // 演示：主搜索面板，截图核对列表与导航样式
         // 自测：同步进行中的视觉反馈（按钮换配色 + 搜索框里「正在同步中」），截两张图对比
+        // 自测（v1.2.58）：真跑一次「到点检查」——只拉元信息算差量，不下图片、不写本地库，验证红点状态
+        if (e.Args.Contains("--sync-check-test"))
+        {
+            mw.Dispatcher.BeginInvoke(new Action(async () =>
+            {
+                try
+                {
+                    var before = mw.Store.Cards.Count;
+                    var wasEnabled = mw.Settings.FeishuSyncEnabled;
+                    mw.Settings.FeishuSyncEnabled = true;   // 检查只在开了定时检查时跑，自测临时打开
+                    var sw = System.Diagnostics.Stopwatch.StartNew();
+                    await mw.CheckFeishuUpdatesAsync();
+                    sw.Stop();
+                    mw.Settings.FeishuSyncEnabled = wasEnabled;
+                    var after = mw.Store.Cards.Count;
+                    Log($"SYNC-CHECK-TEST pending={mw.HasPendingSyncForTest} cards {before}->{after} 耗时 {sw.ElapsedMilliseconds} ms");
+                    Console.WriteLine($"SYNC-CHECK-TEST pending={mw.HasPendingSyncForTest} cards {before}->{after} {sw.ElapsedMilliseconds}ms");
+                }
+                catch (Exception ex) { Log("到点检查自测失败: " + ex); }
+                finally { Current.Shutdown(); }
+            }), System.Windows.Threading.DispatcherPriority.Loaded);
+            return;
+        }
+
+        // 自测（v1.2.58）：定时检查发现更新 → 面板同步图标标红 + 右上红点，点击后清掉
+        if (e.Args.Contains("--demo-sync-pending"))
+        {
+            mw.Dispatcher.BeginInvoke(new Action(async () =>
+            {
+                try
+                {
+                    var panel = mw.DemoShowPanel();
+                    await Task.Delay(900);
+                    if (panel == null) { Log("PENDING-TEST-FAIL 无面板"); return; }
+                    panel.ShowSyncBtnForTest();
+                    panel.ShowSyncPending(true);
+                    await Task.Delay(300);
+                    // 面板可能在首次刷新后把按钮又折叠回去，截图前再强行显示一次
+                    panel.ShowSyncBtnForTest();
+                    panel.ShowSyncPending(true);
+                    await Task.Delay(500);
+                    CaptureWindow(panel, Path.Combine(Directory.GetCurrentDirectory(), "shot_sync_pending.png"));
+                    var tag1 = panel.SyncBtnTagForTest;
+                    var flag1 = panel.SyncPendingForTest;
+                    var dot1 = panel.SyncDotStateForTest();
+                    // 忙碌态不应把红点冲掉
+                    panel.SetSyncBusy(true);
+                    await Task.Delay(400);
+                    var tag2 = panel.SyncBtnTagForTest;
+                    panel.SetSyncBusy(false);
+                    await Task.Delay(300);
+                    var tag3 = panel.SyncBtnTagForTest;
+                    panel.ShowSyncPending(false);
+                    await Task.Delay(300);
+                    CaptureWindow(panel, Path.Combine(Directory.GetCurrentDirectory(), "shot_sync_clear.png"));
+                    var tag4 = panel.SyncBtnTagForTest;
+                    var ok = tag1 == "pending" && flag1 && dot1.Contains("dot=Visible") && tag2 == "busy" && tag3 == "pending" && tag4 != "pending";
+                    Log($"PENDING-TEST-{(ok ? "PASS" : "FAIL")} tag1={tag1} flag={flag1} {dot1} busyTag={tag2} afterBusy={tag3} cleared={tag4}");
+                }
+                catch (Exception ex) { Log("红点演示失败: " + ex); }
+                finally { Current.Shutdown(); }
+            }), System.Windows.Threading.DispatcherPriority.Loaded);
+            return;
+        }
+
         if (e.Args.Contains("--demo-sync-busy"))
         {
             mw.Dispatcher.BeginInvoke(new Action(async () =>
