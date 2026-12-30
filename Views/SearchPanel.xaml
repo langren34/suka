@@ -15,7 +15,8 @@
         <SolidColorBrush x:Key="WinWindowBg" Color="#F3F3F3" />
         <SolidColorBrush x:Key="WinSurfaceBg" Color="#FAFAFA" />
         <SolidColorBrush x:Key="WinCardBg" Color="#FFFFFF" />
-        <SolidColorBrush x:Key="WinStroke" Color="#14000000" />
+        <!-- 卡片常规描边：8% 黑在白卡与浅面板底之间几乎看不见，卡片轮廓像断了；提到 22% 黑，只做「看得清」的灰，深色留给选中 -->
+        <SolidColorBrush x:Key="WinStroke" Color="#38000000" />
         <SolidColorBrush x:Key="WinStrokeSoft" Color="#0F000000" />
         <SolidColorBrush x:Key="WinTextPrimary" Color="#1B1B1B" />
         <SolidColorBrush x:Key="WinTextSecondary" Color="#5F5F5F" />
@@ -789,6 +790,8 @@
                                         <Style TargetType="ListBoxItem">
                                             <Setter Property="Padding" Value="0" />
                                             <Setter Property="Cursor" Value="Hand" />
+                                            <!-- 去掉 WPF 默认的虚线焦点框：选中态已经有 2px 强调色环，再加虚线会显得边缘发毛 -->
+                                            <Setter Property="FocusVisualStyle" Value="{x:Null}" />
                                             <EventSetter Event="MouseDoubleClick" Handler="Card_DoubleClick" />
                                             <EventSetter Event="MouseEnter" Handler="Card_HoverEnter" />
                                             <EventSetter Event="MouseLeave" Handler="Card_HoverLeave" />
@@ -828,7 +831,7 @@
                                                                 </Trigger.ExitActions>
                                                             </Trigger>
                                                             <Trigger Property="IsMouseOver" Value="True">
-                                                                <Setter TargetName="Bd" Property="BorderBrush" Value="#33000000" />
+                                                                <Setter TargetName="Bd" Property="BorderBrush" Value="#5A000000" />
                                                             </Trigger>
                                                         </ControlTemplate.Triggers>
                                                     </ControlTemplate>
@@ -1014,6 +1017,7 @@
                                             <Setter Property="Padding" Value="0" />
                                             <Setter Property="Cursor" Value="Hand" />
                                             <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                                            <Setter Property="FocusVisualStyle" Value="{x:Null}" />
                                             <EventSetter Event="MouseDoubleClick" Handler="ClipItem_DoubleClick" />
                                             <Setter Property="Template">
                                                 <Setter.Value>
