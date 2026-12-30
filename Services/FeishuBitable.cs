@@ -1329,91 +1329,167 @@ public static class FeishuBitable
         return ok + inline + bad;
     }
 
+    /// <summary>表里一行的定位信息：记录号 + 该行的「更新时间」毫秒戳</summary>
+    private readonly struct TableRow
+    {
+        public TableRow(string recId, long timeMs) { RecId = recId; TimeMs = timeMs; }
+        public string RecId { get; }
+        public long TimeMs { get; }
+    }
+
+    /// <summary>批量上传要做的事：表里没有的新卡，和本地比表里新的已改卡</summary>
+    private sealed class UploadPlan
+    {
+        public List<Card> NewCards { get; } = new();
+        public List<(Card Card, string RecId)> Changed { get; } = new();
+        public int Total => NewCards.Count + Changed.Count;
+    }
+
     /// <summary>
-    /// 读一遍目标表，拿到「现有的记录号 + 卡片码」。批量上传前用它核对，
-    /// 避免本地记着失效记录号却以为已经传过。
+    /// 读一遍目标表，按「记录号」和「卡片码」各建一份索引，值是该行的更新时间。
+    /// 批量上传前用它核对：既要知道表里有没有这张卡，也要知道表里那一行是不是比本地旧。
     /// </summary>
-    private static async Task<(HashSet<string> RecIds, HashSet<string> Codes, string Error)> TableIndexAsync(
-        AppSettings settings, string token, string table)
+    private static async Task<(Dictionary<string, TableRow> ByRec, Dictionary<string, TableRow> ByCode, string Error)>
+        TableIndexAsync(AppSettings settings, string token, string table)
     {
         var (rows, error) = await ListAsync(settings, token, table);
-        var recIds = new HashSet<string>(StringComparer.Ordinal);
-        var codes = new HashSet<string>(StringComparer.Ordinal);
+        var byRec = new Dictionary<string, TableRow>(StringComparer.Ordinal);
+        var byCode = new Dictionary<string, TableRow>(StringComparer.Ordinal);
         foreach (var (rid, fields) in rows)
         {
-            if (rid.Length > 0) recIds.Add(rid);
+            var row = new TableRow(rid, Time(fields, FTime));
+            if (rid.Length > 0) byRec[rid] = row;
             var code = Text(fields, FCode).Trim();
-            if (code.Length > 0) codes.Add(code);
+            if (code.Length > 0) byCode[code] = row;
         }
-        return (recIds, codes, error);
+        return (byRec, byCode, error);
     }
 
-    /// <summary>这张卡是不是真的还在表里：记录号对得上，或者卡片码对得上（后者兜底老数据）</summary>
-    private static bool StillInTable(Card card, HashSet<string> recIds, HashSet<string> codes)
+    /// <summary>这张卡在表里对应哪一行：先认记录号，再退到卡片码（老数据兜底）；表里没有返回 null</summary>
+    private static TableRow? FindRow(Card card, Dictionary<string, TableRow> byRec, Dictionary<string, TableRow> byCode)
     {
         var sid = card.SourceId ?? "";
-        if (sid.StartsWith("rec", StringComparison.Ordinal) && recIds.Contains(sid)) return true;
-        return !string.IsNullOrWhiteSpace(card.Uid) && codes.Contains(card.Uid);
+        if (sid.StartsWith("rec", StringComparison.Ordinal) && byRec.TryGetValue(sid, out var byId)) return byId;
+        if (!string.IsNullOrWhiteSpace(card.Uid) && byCode.TryGetValue(card.Uid, out var byUid)) return byUid;
+        return null;
     }
 
-    /// <summary>本地还没进表、值得上传的卡片（批量上传的确认框和实际提交共用这一份判断）</summary>
-    private static List<Card> Unsent(CardStore store, bool single, HashSet<string> recIds, HashSet<string> codes)
-        => store.Cards
-            .Where(c => !StillInTable(c, recIds, codes))
-            .Where(c => single || string.IsNullOrWhiteSpace(c.PendingRecordId))
-            .Where(c => !string.IsNullOrWhiteSpace(c.Title) || !string.IsNullOrWhiteSpace(c.FullPreviewText))
-            .ToList();
+    /// <summary>
+    /// 算这一轮批量上传要干什么：表里没有的 → 新建一行；表里有但本地时间更新 → 覆盖那一行。
+    /// 时间比较跟同步同口径（本地比表里新 1 秒以上才算改过），免得把别人的新版本冲掉。
+    /// </summary>
+    private static UploadPlan BuildPlan(CardStore store, bool single,
+        Dictionary<string, TableRow> byRec, Dictionary<string, TableRow> byCode)
+    {
+        var plan = new UploadPlan();
+        foreach (var card in store.Cards)
+        {
+            if (!single && !string.IsNullOrWhiteSpace(card.PendingRecordId)) continue;
+            if (string.IsNullOrWhiteSpace(card.Title) && string.IsNullOrWhiteSpace(card.FullPreviewText)) continue;
+            var row = FindRow(card, byRec, byCode);
+            if (row == null) { plan.NewCards.Add(card); continue; }
+            var localMs = new DateTimeOffset(card.UpdatedAt.ToUniversalTime()).ToUnixTimeMilliseconds();
+            if (localMs > row.Value.TimeMs + 1000) plan.Changed.Add((card, row.Value.RecId));
+        }
+        return plan;
+    }
 
-    /// <summary>数一下本地还有几张真的不在表里（面板按钮的提示与确认框用这个数，会先读一次表）</summary>
-    public static async Task<(int Count, string Error)> CountUnsentAsync(AppSettings settings, CardStore store)
+    /// <summary>数一下要上传多少张（新卡 / 改过的卡），面板确认框用这个数，会先读一次表</summary>
+    public static async Task<(int NewCount, int ChangedCount, string Error)> CountPendingAsync(
+        AppSettings settings, CardStore store)
     {
         var single = settings.FeishuSingleTable;
         var table = single ? settings.FeishuBitableTableId.Trim() : settings.FeishuBitablePendingTableId.Trim();
         if (table.Length == 0)
-            return (0, single ? "还没有填正式表 table_id。" : "还没有填待校验表 table_id。");
+            return (0, 0, single ? "还没有填正式表 table_id。" : "还没有填待校验表 table_id。");
         var (token, err) = await EnsureTokenAsync(settings);
-        if (token.Length == 0) return (0, err);
-        var (recIds, codes, indexError) = await TableIndexAsync(settings, token, table);
+        if (token.Length == 0) return (0, 0, err);
+        var (byRec, byCode, indexError) = await TableIndexAsync(settings, token, table);
         if (indexError.Length > 0)
-            return (0, (single ? "读不到正式表现有内容：" : "读不到待校验表现有内容：") + indexError);
-        return (Unsent(store, single, recIds, codes).Count, "");
+            return (0, 0, (single ? "读不到正式表现有内容：" : "读不到待校验表现有内容：") + indexError);
+        var plan = BuildPlan(store, single, byRec, byCode);
+        return (plan.NewCards.Count, plan.Changed.Count, "");
     }
 
     /// <summary>
-    /// 批量把本地还没交过的卡片推上去（用户在设置页手动点，单轮上限 200 张）：
-    /// 两表模式进待校验表，单表模式直接进正式表。
+    /// 批量上传（首页上传按钮与设置页「全部写入正式表」共用，单轮上限 200 张）：
+    /// 表里没有的卡新建一行；本地改过、表里还是旧版本的卡覆盖同一行（同卡片码不新增行）。
+    /// 两表模式下新建进待校验表。
     /// </summary>
-    public static async Task<(int Pushed, int Failed, int Total, string Error)> UploadAllAsync(AppSettings settings, CardStore store)
+    public static async Task<(int Created, int Updated, int Failed, int Total, string Error)> UploadAllAsync(
+        AppSettings settings, CardStore store)
     {
         var single = settings.FeishuSingleTable;
         var targetTable = single ? settings.FeishuBitableTableId.Trim() : settings.FeishuBitablePendingTableId.Trim();
         if (targetTable.Length == 0)
-            return (0, 0, 0, single ? "还没有填正式表 table_id。" : "还没有填待校验表 table_id。");
+            return (0, 0, 0, 0, single ? "还没有填正式表 table_id。" : "还没有填待校验表 table_id。");
         var (token, err) = await EnsureTokenAsync(settings);
-        if (token.Length == 0) return (0, 0, 0, err);
+        if (token.Length == 0) return (0, 0, 0, 0, err);
 
-        // 先读一遍目标表现在有哪些行：只按本地 SourceId 判断会漏——在飞书里把表清空、或把某几行
-        // 删掉之后，本地还记着老记录号，会以为全都传过了，点上传看起来就像没反应。
-        var (recIds, codes, indexError) = await TableIndexAsync(settings, token, targetTable);
+        // 先读一遍目标表现有的行（记录号 + 卡片码 + 那行的更新时间）：
+        // 只按本地 SourceId 判断会漏——表被清空/删行、或本地改了内容但表里还是旧版，都会看着「没反应」。
+        var (byRec, byCode, indexError) = await TableIndexAsync(settings, token, targetTable);
         if (indexError.Length > 0)
-            return (0, 0, 0, (single ? "读不到正式表现有内容：" : "读不到待校验表现有内容：") + indexError);
-        var queue = Unsent(store, single, recIds, codes).Take(200).ToList();
-        if (queue.Count == 0) return (0, 0, 0, "");
+            return (0, 0, 0, 0, (single ? "读不到正式表现有内容：" : "读不到待校验表现有内容：") + indexError);
+        var plan = BuildPlan(store, single, byRec, byCode);
+        if (plan.Total == 0) return (0, 0, 0, 0, "");
 
         var app = settings.FeishuBitableAppToken.Trim();
-        var pushed = 0;
+        var budget = 200;
+        var news = plan.NewCards.Take(budget).ToList();
+        budget -= news.Count;
+        var changes = plan.Changed.Take(budget).ToList();
+
+        var created = 0;
+        var updated = 0;
         var failed = 0;
         var lastError = "";
-        foreach (var card in queue)
+        foreach (var card in news)
         {
             if (string.IsNullOrWhiteSpace(card.Uid)) { card.Uid = CardCode.New(); store.Save(card); }
             var (recId, error) = await CreateRecordAsync(app, targetTable, token, card, single ? "正常" : "待校验");
             if (recId.Length == 0) { failed++; lastError = error; continue; }
             if (single) store.SetSourceId(card, recId);
             else store.SetPendingRecordId(card, recId);
-            pushed++;
+            created++;
         }
-        return (pushed, failed, queue.Count, failed > 0 ? lastError : "");
+        foreach (var (card, recId) in changes)
+        {
+            if (string.IsNullOrWhiteSpace(card.Uid)) { card.Uid = CardCode.New(); store.Save(card); }
+            (bool Ok, string Error) upd;
+            try
+            {
+                upd = await UpdateRecordAsync(app, targetTable, token, recId, card, single ? "正常" : "待校验");
+            }
+            catch (Exception ex)
+            {
+                upd = (false, ex.Message);
+            }
+            if (upd.Ok)
+            {
+                if (single) store.SetSourceId(card, recId);
+                updated++;
+                continue;
+            }
+            // 那一行已经不在了：按新卡重写一行
+            if (upd.Error.Contains("not found", StringComparison.OrdinalIgnoreCase)
+                || upd.Error.Contains("RecordIdNotFound", StringComparison.OrdinalIgnoreCase)
+                || _lastErrorCode == 200)
+            {
+                var (newId, createError) = await CreateRecordAsync(app, targetTable, token, card, single ? "正常" : "待校验");
+                if (newId.Length > 0)
+                {
+                    if (single) store.SetSourceId(card, newId);
+                    else store.SetPendingRecordId(card, newId);
+                    updated++;
+                    continue;
+                }
+                lastError = createError;
+            }
+            else lastError = upd.Error;
+            failed++;
+        }
+        return (created, updated, failed, news.Count + changes.Count, failed > 0 ? lastError : "");
     }
 
     /// <summary>更新指定表里的一条记录</summary>
