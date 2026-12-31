@@ -2,6 +2,7 @@ using System.IO;
 using System.Windows;
 using System.Windows.Input;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Documents;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -10,6 +11,9 @@ using Image = System.Windows.Controls.Image;
 using Color = System.Windows.Media.Color;
 using ColorConverter = System.Windows.Media.ColorConverter;
 using FontFamily = System.Windows.Media.FontFamily;
+using Size = System.Windows.Size;
+using Brushes = System.Windows.Media.Brushes;
+using Pen = System.Windows.Media.Pen;
 
 namespace ChatSnippet.Views;
 
@@ -33,6 +37,8 @@ public partial class RichCardEditor : Window
     private bool _composing;
     /// <summary>已有一次补写排在队列里</summary>
     private bool _applyQueued;
+    private Image? _resizingImage;
+    private ImageResizeAdorner? _resizeAdorner;
 
     /// <summary>一段新插入的文字 + 它在插入当时的格式意图，写格式时按这份快照走。</summary>
     private sealed record PendingTypingFormat(TextRange Range, bool? Bold, bool? Italic, bool? Underline, bool? Strike);
@@ -76,6 +82,7 @@ public partial class RichCardEditor : Window
         }
 
         EditorBox.Document.PagePadding = new Thickness(0);
+        AttachImageResizeHandlers();
         InitCategoryCombos();
         EditorBox.SelectionChanged += (_, _) =>
         {
@@ -87,8 +94,12 @@ public partial class RichCardEditor : Window
             }
             UpdateToolbarState();
         };
-        // 鼠标点到别处 / 方向键挪走光标：待输入格式失效
-        EditorBox.PreviewMouseDown += (_, _) => ClearPendingTypingFormat();
+        // 鼠标点到别处：待输入格式失效，同时收起图片调整框；点在图片上时由图片自己接管。
+        EditorBox.PreviewMouseDown += (_, e) =>
+        {
+            ClearPendingTypingFormat();
+            if (e.OriginalSource is not Image && _resizeAdorner?.IsMouseOver != true) RemoveImageResizeAdorner();
+        };
         // 输入法组字期间绝不能改文字属性：WPF 的组字装饰层会对不上，直接 Environment.FailFast
         // 整个进程闪退（事件日志：CompositionAdorner+AttributeRange.AddCompositionLines）。
         // 所以组字开始就挂起，等组字上屏（commit）之后再把格式补到最终文字上。
@@ -103,6 +114,8 @@ public partial class RichCardEditor : Window
         // 不再自己插字：交给编辑器原生插入（输入法、粘贴、撤销都走同一条路），
         // 再按 TextChanged 给出的变化区间补写格式，首字即生效。
         EditorBox.TextChanged += OnEditorTextChanged;
+        // 粘贴或插入的新图片也补上选中、拖拽调宽与双击精确输入能力
+        EditorBox.TextChanged += (_, _) => AttachImageResizeHandlers();
         // Ctrl+B / Ctrl+I / Ctrl+U 同样走自实现切换，绕开原生命令无法取消的问题
         EditorBox.PreviewKeyDown += (_, e) =>
         {
@@ -113,6 +126,182 @@ public partial class RichCardEditor : Window
         };
         UpdateToolbarState();
         EditorBox.Focus();
+    }
+
+    // ---------- 图片尺寸：单击出现右下角手柄，拖动手柄等比缩放；双击输入精确宽度 ----------
+    private void AttachImageResizeHandlers()
+    {
+        foreach (var img in ImagesInBlocks(EditorBox.Document.Blocks))
+        {
+            img.Focusable = true;
+            img.Cursor = Cursors.Hand;
+            img.ToolTip ??= "单击选中，拖动右下角调整大小；双击输入精确宽度";
+            img.MouseLeftButtonDown -= Image_MouseLeftButtonDown;
+            img.MouseLeftButtonDown += Image_MouseLeftButtonDown;
+        }
+    }
+
+    private void Image_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        if (sender is not Image img) return;
+        if (e.ClickCount >= 2)
+        {
+            var current = !double.IsNaN(img.Width) && img.Width > 0 ? img.Width : img.ActualWidth;
+            var text = InputDialog.Show(this, "调整图片大小", "图片宽度（保持原始比例，24–4096）", current.ToString("0"));
+            if (double.TryParse(text, out var width)) SetImageSize(img, width);
+            _resizeAdorner?.InvalidateVisual();
+        }
+        else SelectImage(img);
+        e.Handled = true;
+    }
+
+    private void SelectImage(Image img)
+    {
+        RemoveImageResizeAdorner();
+        EditorBox.UpdateLayout();
+        var layer = AdornerLayer.GetAdornerLayer(img) ?? AdornerLayer.GetAdornerLayer(EditorBox);
+        if (layer == null) return;
+        _resizingImage = img;
+        _resizeAdorner = new ImageResizeAdorner(img);
+        layer.Add(_resizeAdorner);
+    }
+
+    private void RemoveImageResizeAdorner()
+    {
+        if (_resizingImage != null && _resizeAdorner != null)
+            (AdornerLayer.GetAdornerLayer(_resizingImage) ?? AdornerLayer.GetAdornerLayer(EditorBox))?.Remove(_resizeAdorner);
+        _resizingImage = null;
+        _resizeAdorner = null;
+    }
+
+    private static void SetImageSize(Image img, double width)
+    {
+        var naturalWidth = img.Source?.Width ?? 0;
+        var naturalHeight = img.Source?.Height ?? 0;
+        if (naturalWidth <= 0 || naturalHeight <= 0) return;
+        var target = Math.Clamp(width, 24, 4096);
+        img.Width = target;
+        img.Height = target * naturalHeight / naturalWidth;
+        img.Stretch = Stretch.Uniform;
+        img.StretchDirection = StretchDirection.Both;
+    }
+
+    internal static (double Width, double Height) ResizeImageForTest(Image img, double width)
+    {
+        SetImageSize(img, width);
+        return (img.Width, img.Height);
+    }
+
+    /// <summary>发布产物自测：走真实插入、事件绑定、选框创建和尺寸写回路径。</summary>
+    internal string DemoInsertAndResizeImage(System.Windows.Media.ImageSource source, double width)
+    {
+        var img = new Image { Source = source, Width = source.Width, Height = source.Height };
+        _ = new InlineUIContainer(img, EditorBox.CaretPosition);
+        AttachImageResizeHandlers();
+        SelectImage(img);
+        var adornerReady = _resizeAdorner != null;
+        SetImageSize(img, width);
+        var ratioOk = Math.Abs(img.Height - width * source.Height / source.Width) < 0.01;
+        return $"{(adornerReady && ratioOk && Math.Abs(img.Width - width) < 0.01 ? "PASS" : "FAIL")} 调图手柄={adornerReady} 宽={img.Width:0.##} 高={img.Height:0.##}";
+    }
+
+    private static IEnumerable<Image> ImagesInBlocks(IEnumerable<Block> blocks)
+    {
+        foreach (var block in blocks)
+        {
+            switch (block)
+            {
+                case Paragraph p:
+                    foreach (var img in ImagesInInlines(p.Inlines)) yield return img;
+                    break;
+                case BlockUIContainer buc when buc.Child is Image img:
+                    yield return img;
+                    break;
+                case Section section:
+                    foreach (var img in ImagesInBlocks(section.Blocks)) yield return img;
+                    break;
+                case List list:
+                    foreach (var item in list.ListItems)
+                    foreach (var img in ImagesInBlocks(item.Blocks)) yield return img;
+                    break;
+                case Table table:
+                    foreach (var group in table.RowGroups)
+                    foreach (var row in group.Rows)
+                    foreach (var cell in row.Cells)
+                    foreach (var img in ImagesInBlocks(cell.Blocks)) yield return img;
+                    break;
+            }
+        }
+    }
+
+    private static IEnumerable<Image> ImagesInInlines(IEnumerable<Inline> inlines)
+    {
+        foreach (var inline in inlines)
+        {
+            switch (inline)
+            {
+                case InlineUIContainer container when container.Child is Image img:
+                    yield return img;
+                    break;
+                case Span span:
+                    foreach (var img in ImagesInInlines(span.Inlines)) yield return img;
+                    break;
+                case AnchoredBlock anchored:
+                    foreach (var img in ImagesInBlocks(anchored.Blocks)) yield return img;
+                    break;
+            }
+        }
+    }
+
+    private sealed class ImageResizeAdorner : Adorner
+    {
+        private readonly Image _image;
+        private readonly Thumb _thumb;
+
+        public ImageResizeAdorner(Image image) : base(image)
+        {
+            _image = image;
+            _thumb = new Thumb
+            {
+                Width = 12,
+                Height = 12,
+                Cursor = Cursors.SizeNWSE,
+                Background = Brushes.White,
+                BorderBrush = new SolidColorBrush(Color.FromRgb(124, 77, 255)),
+                BorderThickness = new Thickness(2)
+            };
+            _thumb.DragDelta += (_, e) =>
+            {
+                var current = !double.IsNaN(_image.Width) && _image.Width > 0 ? _image.Width : _image.ActualWidth;
+                SetImageSize(_image, current + e.HorizontalChange);
+                InvalidateVisual();
+                e.Handled = true;
+            };
+            AddVisualChild(_thumb);
+            AddLogicalChild(_thumb);
+        }
+
+        protected override int VisualChildrenCount => 1;
+        protected override Visual GetVisualChild(int index) => _thumb;
+
+        protected override Size MeasureOverride(Size constraint)
+        {
+            _thumb.Measure(constraint);
+            return base.MeasureOverride(constraint);
+        }
+
+        protected override Size ArrangeOverride(Size finalSize)
+        {
+            _thumb.Arrange(new Rect(Math.Max(0, finalSize.Width - 8), Math.Max(0, finalSize.Height - 8), 12, 12));
+            return finalSize;
+        }
+
+        protected override void OnRender(DrawingContext drawingContext)
+        {
+            var accent = new SolidColorBrush(Color.FromRgb(124, 77, 255));
+            drawingContext.DrawRectangle(null, new Pen(accent, 1.5),
+                new Rect(0.75, 0.75, Math.Max(0, ActualWidth - 1.5), Math.Max(0, ActualHeight - 1.5)));
+        }
     }
 
     // ---------- 工具栏状态高亮：光标/选区处于哪种格式，对应图标变深紫底白字 ----------

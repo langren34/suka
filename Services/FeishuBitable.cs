@@ -1047,10 +1047,14 @@ public static class FeishuBitable
             }
 
             var justPromoted = match.PendingRecordId.Length > 0; // 待校验 → 正式表
-            var textChanged = title != match.Title || body != (match.PlainText ?? "");
+            var cat1 = Text(fields, FCat1);
+            var cat2 = Text(fields, FCat2);
+            var cat3 = Text(fields, FCat3);
             // 本地图片文件被清掉了（换电脑、手滑删目录、老版本清理误伤）：正文没变也得补回来
             var repair = HasMissingImages(match);
-            if (justPromoted || repair || (when > match.UpdatedAt.AddSeconds(1) && textChanged))
+            // 分类列不是系统修改时间，直接在正式表改名不会让「更新时间」自动前进。
+            // 分类差异独立进入差量；应用变更时以正式表为准，收敛后不会重复出现。
+            if (justPromoted || repair || ShouldPull(match, when, title, body, cat1, cat2, cat3))
                 pending.Add(new PendingPull
                 {
                     Json = json,
@@ -1059,8 +1063,8 @@ public static class FeishuBitable
                     Attachments = ReadAttachments(fields, FImages),
                     Item = new ChangeItem
                     {
-                        Kind = "update", RecordId = id, Code = code, Title = title, Cat1 = Text(fields, FCat1),
-                        Cat2 = Text(fields, FCat2), Cat3 = Text(fields, FCat3), Keywords = Text(fields, FKeys),
+                        Kind = "update", RecordId = id, Code = code, Title = title, Cat1 = cat1,
+                        Cat2 = cat2, Cat3 = cat3, Keywords = Text(fields, FKeys),
                         Body = body, Json = json, Blocks = blocks, When = when, Author = author, Local = match, Repair = repair
                     }
                 });
@@ -1450,6 +1454,19 @@ public static class FeishuBitable
         }
         return plan;
     }
+
+    /// <summary>拉取差量：标题/正文仍按远端时间判断；分类字段直接比较，避免正式表单改分类时不被发现。</summary>
+    private static bool ShouldPull(Card match, DateTime when, string title, string body,
+        string cat1, string cat2, string cat3)
+    {
+        var categoryChanged = cat1 != (match.Cat1 ?? "") || cat2 != (match.Cat2 ?? "") || cat3 != (match.Cat3 ?? "");
+        if (categoryChanged) return true;
+        var textChanged = title != match.Title || body != (match.PlainText ?? "");
+        return when > match.UpdatedAt.AddSeconds(1) && textChanged;
+    }
+
+    internal static bool ShouldPullForTest(Card match, DateTime when, string title, string body,
+        string cat1, string cat2, string cat3) => ShouldPull(match, when, title, body, cat1, cat2, cat3);
 
     /// <summary>
     /// 自测用（--upload-plan-test）：拿一组「表里已有的行」直接算这一轮要上传什么，不发任何网络请求。

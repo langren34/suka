@@ -4291,7 +4291,7 @@ public partial class App : Application
             return;
         }
 
-        // 自测：上传大 BMP 应被压成 JPEG（v1.2.56）
+        // 自测：上传大 BMP 应被转成同尺寸无损 PNG（v1.2.73 起，替代旧的 JPEG 压缩口径）
         // 用法：ChatSnippet.exe --upload-bmp-test
         if (e.Args.Contains("--upload-bmp-test"))
         {
@@ -4367,8 +4367,8 @@ public partial class App : Application
                     }
                     report.AppendLine($"记录 {recordId}（{table}）读取错误={(readError.Length > 0 ? readError : "-")}");
                     report.AppendLine($"飞书侧附件：{fileName} / {fileType} / {uploaded / 1024.0:0} KB");
-                    report.AppendLine(uploaded > 0 && uploaded < originalSize / 2 && fileType.Contains("jpeg")
-                        ? "BMP-TEST-PASS（已压成 JPEG）" : "BMP-TEST-FAIL");
+                    report.AppendLine(uploaded > 0 && uploaded < originalSize / 2 && fileType.Contains("png")
+                        ? "BMP-TEST-PASS（已转成无损 PNG）" : "BMP-TEST-FAIL");
 
                     if (recordId.Length > 0)
                     {
@@ -5466,7 +5466,7 @@ public partial class App : Application
             return;
         }
 
-        // 演示：逐张打开「移动到分类」，核对层级显示（只列卡片实际用到的层级）
+        // 演示：逐张打开「移动到分类」，核对所有卡片都能看到完整三级分类树
         if (e.Args.Contains("--demo-card-menu-depth"))
         {
             mw.Dispatcher.BeginInvoke(new Action(async () =>
@@ -6241,6 +6241,137 @@ public partial class App : Application
                 finally
                 {
                     File.WriteAllText(Path.Combine(Directory.GetCurrentDirectory(), "nav_collapse_test.txt"), report.ToString());
+                    Current.Shutdown();
+                }
+            }), System.Windows.Threading.DispatcherPriority.Loaded);
+            return;
+        }
+
+        // 自测（v1.2.73）：本轮四项修复的核心回归。全程临时库/临时图片，不访问真实正式表。
+        if (e.Args.Contains("--fixes-1273-test"))
+        {
+            mw.Dispatcher.BeginInvoke(new Action(async () =>
+            {
+                var report = new System.Text.StringBuilder();
+                var failures = 0;
+                void Check(string name, bool ok, string detail = "")
+                {
+                    if (!ok) failures++;
+                    report.AppendLine($"{(ok ? "PASS" : "FAIL")} {name}{(detail.Length > 0 ? "：" + detail : "")}");
+                }
+                var dir = Path.Combine(Path.GetTempPath(), "ChatSnippet_Fixes1273_" + Guid.NewGuid().ToString("N"));
+                var tempFiles = new List<string>();
+                try
+                {
+                    Directory.CreateDirectory(dir);
+                    var local = new Card
+                    {
+                        Title = "标题", PlainText = "正文", Cat1 = "甲", Cat2 = "乙", Cat3 = "",
+                        UpdatedAt = new DateTime(2026, 12, 31, 10, 0, 0)
+                    };
+                    var when = local.UpdatedAt;
+                    Check("拉取差量：完全一致不重复", !Services.FeishuBitable.ShouldPullForTest(local, when, "标题", "正文", "甲", "乙", ""));
+                    Check("拉取差量：同时间纯分类改名能识别", Services.FeishuBitable.ShouldPullForTest(local, when, "标题", "正文", "甲改", "乙", ""));
+                    Check("拉取差量：旧时间分类差异也不会漏", Services.FeishuBitable.ShouldPullForTest(local, when.AddHours(-1), "标题", "正文", "甲", "乙改", ""));
+                    Check("拉取差量：旧时间正文不覆盖本地", !Services.FeishuBitable.ShouldPullForTest(local, when.AddHours(-1), "标题", "旧正文", "甲", "乙", ""));
+                    Check("拉取差量：远端新正文正常识别", Services.FeishuBitable.ShouldPullForTest(local, when.AddHours(1), "标题", "新正文", "甲", "乙", ""));
+
+                    foreach (var old in mw.Store.Cards.ToList()) mw.Store.Delete(old.Id); // 仅清当前 CHATSNIPPET_DB 指向的隔离测试库
+                    mw.Store.Save(new Card { Title = "深层分类卡", Cat1 = "财务", Cat2 = "报销", Cat3 = "差旅", Blocks = { new ContentBlock { Type = "text", Content = "深层" } } });
+                    mw.Store.Save(new Card { Title = "一级卡", Cat1 = "行政", Blocks = { new ContentBlock { Type = "text", Content = "一级" } } });
+                    mw.RefreshCards();
+                    var panel = mw.DemoShowPanel();
+                    panel?.DemoResetList();
+                    await Task.Delay(350);
+                    var menu = panel?.DemoOpenCardMenu(1, false) ?? ""; // 列表按标题排序，「深层分类卡」在前，「一级卡」在后
+                    Check("移动分类：一级分类卡也显示完整二、三级树",
+                        menu.Contains("卡片=「一级卡」") && menu.Contains("行政") && menu.Contains("财务")
+                        && menu.Contains("报销") && menu.Contains("差旅"), menu);
+                    panel?.DemoCloseCardMenu();
+                    panel?.Hide();
+
+                    var desktop = new Rect(-1920, 0, 5760, 1080);
+                    Check("悬浮球：主屏位置可用", Views.BalloonWindow.PositionUsableForTest(800, 700, desktop));
+                    Check("悬浮球：主屏左侧副屏坐标保留", Views.BalloonWindow.PositionUsableForTest(-1700, 600, desktop));
+                    Check("悬浮球：主屏右侧副屏坐标保留", Views.BalloonWindow.PositionUsableForTest(2500, 600, desktop));
+                    Check("悬浮球：真正超出虚拟桌面才拦截", !Views.BalloonWindow.PositionUsableForTest(5000, 600, desktop));
+
+                    var fit = Views.ReadViewerWindow.FitImageSizeForTest(1200, 600, 596);
+                    Check("阅读排版：缩窄时宽高同比", Math.Abs(fit.Width - 596) < 0.01 && Math.Abs(fit.Height - 298) < 0.01,
+                        $"{fit.Width:0.##}×{fit.Height:0.##}");
+                    var grow = Views.ReadViewerWindow.FitImageSizeForTest(1200, 600, 1000);
+                    Check("阅读排版：窗口变宽可恢复且小图不放大", Math.Abs(grow.Width - 1000) < 0.01 && Math.Abs(grow.Height - 500) < 0.01);
+                    var small = Views.ReadViewerWindow.FitImageSizeForTest(300, 150, 596);
+                    Check("阅读排版：原始小图保持尺寸", small.Width == 300 && small.Height == 150);
+
+                    // 超过旧 1.2 MB 阈值、但低于飞书 20 MB 上限的 PNG 必须原样返回。
+                    var noisePath = Path.Combine(dir, "noise.png");
+                    using (var noise = new System.Drawing.Bitmap(800, 600, System.Drawing.Imaging.PixelFormat.Format24bppRgb))
+                    {
+                        var rect = new System.Drawing.Rectangle(0, 0, noise.Width, noise.Height);
+                        var data = noise.LockBits(rect, System.Drawing.Imaging.ImageLockMode.WriteOnly, noise.PixelFormat);
+                        try
+                        {
+                            var bytes = new byte[Math.Abs(data.Stride) * noise.Height];
+                            new Random(1273).NextBytes(bytes);
+                            System.Runtime.InteropServices.Marshal.Copy(bytes, 0, data.Scan0, bytes.Length);
+                        }
+                        finally { noise.UnlockBits(data); }
+                        noise.Save(noisePath, System.Drawing.Imaging.ImageFormat.Png);
+                    }
+                    var noiseSize = new FileInfo(noisePath).Length;
+                    var noiseResult = Services.FeishuMedia.CompressForUpload(noisePath, out var noiseTemp);
+                    if (noiseTemp.Length > 0) tempFiles.Add(noiseTemp);
+                    Check("上传保真：大于旧阈值的 PNG 不再重压缩", noiseSize > 1_200_000 && noiseResult == noisePath && noiseTemp.Length == 0,
+                        $"原始大小={noiseSize}");
+                    var inline = Services.FeishuMedia.ToInlineDataUrl(noisePath, 2_000_000);
+                    var expectedInline = "data:image/png;base64," + Convert.ToBase64String(File.ReadAllBytes(noisePath));
+                    Check("正文内嵌：预算充足时保留原始 PNG 字节", inline == expectedInline);
+
+                    var bmpPath = Path.Combine(dir, "pixels.bmp");
+                    using (var bmp = new System.Drawing.Bitmap(16, 8))
+                    {
+                        for (var y = 0; y < bmp.Height; y++)
+                        for (var x = 0; x < bmp.Width; x++)
+                            bmp.SetPixel(x, y, System.Drawing.Color.FromArgb((x * 17) % 256, (y * 29) % 256, (x * y * 11) % 256));
+                        bmp.Save(bmpPath, System.Drawing.Imaging.ImageFormat.Bmp);
+                    }
+                    var pngResult = Services.FeishuMedia.CompressForUpload(bmpPath, out var pngTemp);
+                    if (pngTemp.Length > 0) tempFiles.Add(pngTemp);
+                    var lossless = Path.GetExtension(pngResult).Equals(".png", StringComparison.OrdinalIgnoreCase);
+                    if (lossless)
+                    {
+                        using var original = new System.Drawing.Bitmap(bmpPath);
+                        using var converted = new System.Drawing.Bitmap(pngResult);
+                        lossless = original.Width == converted.Width && original.Height == converted.Height;
+                        for (var y = 0; lossless && y < original.Height; y++)
+                        for (var x = 0; lossless && x < original.Width; x++)
+                            lossless = original.GetPixel(x, y).ToArgb() == converted.GetPixel(x, y).ToArgb();
+                    }
+                    Check("上传保真：BMP 转 PNG 且逐像素一致", lossless);
+
+                    var pixels = new byte[24];
+                    var source = System.Windows.Media.Imaging.BitmapSource.Create(4, 2, 96, 96,
+                        System.Windows.Media.PixelFormats.Bgr24, null, pixels, 12);
+                    source.Freeze();
+                    var editorStore = new CardStore(Path.Combine(dir, "editor.db"), seedIfEmpty: false);
+                    var editor = new Views.RichCardEditor(editorStore, null);
+                    editor.Show();
+                    await Task.Delay(350);
+                    var resizeResult = editor.DemoInsertAndResizeImage(source, 320);
+                    Check("编辑器：真实插入后可显示手柄并等比调图", resizeResult.StartsWith("PASS", StringComparison.Ordinal), resizeResult);
+                    editor.Close();
+                    report.AppendLine($"FIXES-1273-{(failures == 0 ? "PASS" : "FAIL")} failures={failures}");
+                }
+                catch (Exception ex) { report.AppendLine("异常: " + ex); }
+                finally
+                {
+                    foreach (var file in tempFiles.Distinct())
+                    {
+                        try { if (File.Exists(file)) File.Delete(file); } catch { }
+                    }
+                    try { Directory.Delete(dir, true); } catch { }
+                    File.WriteAllText(Path.Combine(Directory.GetCurrentDirectory(), "fixes_1273_test.txt"), report.ToString());
                     Current.Shutdown();
                 }
             }), System.Windows.Threading.DispatcherPriority.Loaded);

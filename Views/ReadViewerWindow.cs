@@ -1,4 +1,5 @@
 using System.IO;
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Windows;
 using System.Windows.Controls;
@@ -26,6 +27,8 @@ namespace ChatSnippet.Views;
 public static class ReadViewerWindow
 {
     private const string FontName = "Microsoft YaHei UI";
+    private sealed record NaturalSize(double Width, double Height);
+    private static readonly ConditionalWeakTable<Image, NaturalSize> OriginalImageSizes = new();
 
     /// <summary>最近一次打开的阅览框（自测/截图用）</summary>
     internal static Window? LastShown { get; private set; }
@@ -88,10 +91,9 @@ public static class ReadViewerWindow
         var doc = RichTextConverter.Deserialize(card.RichXaml);
         if (doc != null)
         {
-            RichTextConverter.NormalizeFontFamily(doc);
+            // 保留编辑器里的字号、字体和段内格式；旧版同步写入的固定行高会挤压行内图片，阅读时恢复自动行高。
             doc.PagePadding = new Thickness(0);
-            doc.FontSize = 13.5;
-            doc.LineHeight = 23;
+            doc.LineHeight = double.NaN;
             return DocView(doc);
         }
         // 块卡：按 blocks 顺序还原成带格式的文档（字体记号、列表、图片都在原位），比纯文本更贴近卡片内容
@@ -100,7 +102,7 @@ public static class ReadViewerWindow
             var blockDoc = MarkdownDoc.Build(card.Blocks, 0);
             blockDoc.PagePadding = new Thickness(0);
             blockDoc.FontSize = 13.5;
-            blockDoc.LineHeight = 23;
+            blockDoc.LineHeight = double.NaN;
             return DocView(blockDoc);
         }
         return PlainBody(card.PlainText);
@@ -136,9 +138,7 @@ public static class ReadViewerWindow
             using var ms = new MemoryStream(bytes);
             range.Load(ms, RtfFormats[0]);
             doc.PagePadding = new Thickness(0);
-            doc.FontSize = 13.5;
-            doc.LineHeight = 23;
-            RichTextConverter.NormalizeFontFamily(doc);
+            doc.LineHeight = double.NaN;
             return doc;
         }
         catch (Exception ex)
@@ -161,19 +161,68 @@ public static class ReadViewerWindow
             IsToolBarVisible = false,
             FontFamily = new FontFamily(FontName),
         };
-        // 图片按窗口宽度收窄：预览面板里按 258 定宽排过版，这里跟着窗口走
-        viewer.SizeChanged += (_, e) =>
-        {
-            var limit = Math.Max(220, e.NewSize.Width - 64);
-            foreach (var img in DocumentImages(doc)) img.MaxWidth = limit;
-        };
+        // 宽高一起按比例调整，不能只设 MaxWidth 而保留旧 Height，否则会留下异常占位和段间距。
+        FitImagesToWidth(doc, 596);
+        viewer.SizeChanged += (_, e) => FitImagesToWidth(doc, Math.Max(120, e.NewSize.Width - 64));
         return viewer;
     }
+
+    private static void FitImagesToWidth(FlowDocument doc, double limit)
+    {
+        foreach (var img in DocumentImages(doc))
+        {
+            var original = OriginalImageSizes.GetValue(img, key =>
+            {
+                var sourceWidth = key.Source?.Width ?? 0;
+                var sourceHeight = key.Source?.Height ?? 0;
+                var width = !double.IsNaN(key.Width) && key.Width > 0 ? key.Width : sourceWidth;
+                var height = !double.IsNaN(key.Height) && key.Height > 0
+                    ? key.Height
+                    : width > 0 && sourceWidth > 0 ? width * sourceHeight / sourceWidth : sourceHeight;
+                return new NaturalSize(width, height);
+            });
+            if (original.Width <= 0 || original.Height <= 0) continue;
+            var (width, height) = FitImageSize(original.Width, original.Height, limit);
+            if (width <= 0 || height <= 0) continue;
+            img.Width = width;
+            img.Height = height;
+            img.Stretch = Stretch.Uniform;
+            img.StretchDirection = StretchDirection.Both;
+        }
+    }
+
+    private static (double Width, double Height) FitImageSize(double originalWidth, double originalHeight, double limit)
+    {
+        if (originalWidth <= 0 || originalHeight <= 0 || limit <= 0) return (0, 0);
+        var width = Math.Min(originalWidth, limit);
+        return (width, width * originalHeight / originalWidth);
+    }
+
+    internal static (double Width, double Height) FitImageSizeForTest(double originalWidth, double originalHeight, double limit)
+        => FitImageSize(originalWidth, originalHeight, limit);
 
     private static IEnumerable<Image> DocumentImages(FlowDocument doc)
     {
         var found = new List<Image>();
-        void WalkBlocks(BlockCollection blocks)
+        void WalkInlines(IEnumerable<Inline> inlines)
+        {
+            foreach (var inline in inlines)
+            {
+                switch (inline)
+                {
+                    case InlineUIContainer { Child: Image img }:
+                        found.Add(img);
+                        break;
+                    case Span span:
+                        WalkInlines(span.Inlines);
+                        break;
+                    case AnchoredBlock anchored:
+                        WalkBlocks(anchored.Blocks);
+                        break;
+                }
+            }
+        }
+        void WalkBlocks(IEnumerable<Block> blocks)
         {
             foreach (var block in blocks)
             {
@@ -183,14 +232,18 @@ public static class ReadViewerWindow
                         found.Add(bimg);
                         break;
                     case Paragraph p:
-                        foreach (var inl in p.Inlines)
-                            if (inl is InlineUIContainer { Child: Image pimg }) found.Add(pimg);
+                        WalkInlines(p.Inlines);
                         break;
                     case List list:
                         foreach (var item in list.ListItems) WalkBlocks(item.Blocks);
                         break;
-                    case Section s:
-                        WalkBlocks(s.Blocks);
+                    case Section section:
+                        WalkBlocks(section.Blocks);
+                        break;
+                    case Table table:
+                        foreach (var group in table.RowGroups)
+                        foreach (var row in group.Rows)
+                        foreach (var cell in row.Cells) WalkBlocks(cell.Blocks);
                         break;
                 }
             }

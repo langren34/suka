@@ -134,52 +134,70 @@ public static class FeishuMedia
     }
 
     /// <summary>
-    /// 上传前的压缩：BMP 一律转 JPEG；其他格式超过 1.2 MB 或长边超过 2400 也压一遍。
-    /// 返回实际要传的路径，temp 非空表示是临时文件，传完要删。
+    /// 上传前处理：20 MB 限制内优先保留原文件，BMP/TIFF 转无损 PNG。
+    /// 只有文件超过飞书单图 20 MB 限制（或无损转换后仍超限）才转 JPEG、再逐步缩小，
+    /// 避免文字截图和细线条图在日常上传中被反复压糊。temp 非空表示传完要删的临时文件。
     /// </summary>
     public static string CompressForUpload(string path, out string temp)
     {
         temp = "";
         try
         {
-            var ext = Path.GetExtension(path).ToLowerInvariant();
             var info = new FileInfo(path);
-            var needCompress = ext == ".bmp" || ext == ".tif" || ext == ".tiff" || info.Length > 1_200_000;
-            if (!needCompress) return path;
+            if (!info.Exists) return path;
+            var ext = info.Extension.ToLowerInvariant();
+            var needsContainer = ext is ".bmp" or ".tif" or ".tiff";
+            if (!needsContainer && info.Length < MaxBytes) return path;
 
             using var source = new System.Drawing.Bitmap(path);
-            var maxEdge = Math.Max(source.Width, source.Height);
-            var scale = maxEdge > 2400 ? 2400.0 / maxEdge : 1.0;
-            var w = Math.Max(1, (int)(source.Width * scale));
-            var h = Math.Max(1, (int)(source.Height * scale));
+            // BMP/TIFF 先走同尺寸无损 PNG；通常体积已经远小于原图，且不影响任何像素。
+            if (needsContainer)
+            {
+                var lossless = SaveScaled(source, 1.0, null);
+                if (new FileInfo(lossless).Length < MaxBytes)
+                {
+                    temp = lossless;
+                    return lossless;
+                }
+                try { File.Delete(lossless); } catch { }
+            }
 
-            using var canvas = new System.Drawing.Bitmap(w, h);
-            using (var g = System.Drawing.Graphics.FromImage(canvas))
+            // 超限才降级：先保留原尺寸转 JPEG，仍超限才逐级缩小，优先保住分辨率。
+            double[] scales = { 1.0, 0.85, 0.70, 0.55, 0.42, 0.32, 0.24 };
+            var bestSize = long.MaxValue;
+            for (var i = 0; i < scales.Length; i++)
             {
-                g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
-                g.DrawImage(source, 0, 0, w, h);
+                var quality = i < 3 ? 90L : 85L;
+                var candidate = SaveScaled(source, scales[i], quality);
+                var size = new FileInfo(candidate).Length;
+                if (size < MaxBytes)
+                {
+                    if (temp.Length > 0 && temp != candidate)
+                    {
+                        try { File.Delete(temp); } catch { }
+                    }
+                    temp = candidate;
+                    return candidate;
+                }
+                if (size < bestSize)
+                {
+                    if (temp.Length > 0)
+                    {
+                        try { File.Delete(temp); } catch { }
+                    }
+                    temp = candidate;
+                    bestSize = size;
+                }
+                else
+                {
+                    try { File.Delete(candidate); } catch { }
+                }
             }
-            var dir = Path.Combine(Path.GetTempPath(), "chatsnippet-upload");
-            Directory.CreateDirectory(dir);
-            temp = Path.Combine(dir, "up_" + Guid.NewGuid().ToString("N") + ".jpg");
-            var codec = System.Drawing.Imaging.ImageCodecInfo.GetImageEncoders()
-                .FirstOrDefault(c => c.FormatID == System.Drawing.Imaging.ImageFormat.Jpeg.Guid);
-            if (codec != null)
-            {
-                using var ps = new System.Drawing.Imaging.EncoderParameters(1);
-                ps.Param[0] = new System.Drawing.Imaging.EncoderParameter(System.Drawing.Imaging.Encoder.Quality, 85L);
-                canvas.Save(temp, codec, ps);
-            }
-            else canvas.Save(temp, System.Drawing.Imaging.ImageFormat.Jpeg);
 
-            // 压完反而更大（原图本来就小）就用原图
-            if (new FileInfo(temp).Length >= info.Length)
-            {
-                try { File.Delete(temp); } catch { }
-                temp = "";
-                return path;
-            }
-            return temp;
+            // 所有降级方案仍超限：交回 UploadPrepared 给出明确的 20 MB 错误，不上传残次图。
+            if (temp.Length > 0) { try { File.Delete(temp); } catch { } }
+            temp = "";
+            return path;
         }
         catch
         {
@@ -187,6 +205,44 @@ public static class FeishuMedia
             temp = "";
             return path;
         }
+    }
+
+    /// <summary>quality 为空时写无损 PNG，否则写 JPEG。只创建 chatsnippet-upload 下的临时文件。</summary>
+    private static string SaveScaled(System.Drawing.Bitmap source, double scale, long? quality)
+    {
+        var w = Math.Max(1, (int)Math.Round(source.Width * scale));
+        var h = Math.Max(1, (int)Math.Round(source.Height * scale));
+        using var canvas = new System.Drawing.Bitmap(w, h);
+        using (var g = System.Drawing.Graphics.FromImage(canvas))
+        {
+            g.Clear(System.Drawing.Color.White);
+            g.CompositingQuality = System.Drawing.Drawing2D.CompositingQuality.HighQuality;
+            g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.HighQuality;
+            g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.HighQuality;
+            g.DrawImage(source, 0, 0, w, h);
+        }
+
+        var dir = Path.Combine(Path.GetTempPath(), "chatsnippet-upload");
+        Directory.CreateDirectory(dir);
+        var isPng = quality == null;
+        var output = Path.Combine(dir, "up_" + Guid.NewGuid().ToString("N") + (isPng ? ".png" : ".jpg"));
+        if (isPng)
+        {
+            canvas.Save(output, System.Drawing.Imaging.ImageFormat.Png);
+            return output;
+        }
+
+        var codec = System.Drawing.Imaging.ImageCodecInfo.GetImageEncoders()
+            .FirstOrDefault(c => c.FormatID == System.Drawing.Imaging.ImageFormat.Jpeg.Guid);
+        if (codec != null)
+        {
+            using var ps = new System.Drawing.Imaging.EncoderParameters(1);
+            ps.Param[0] = new System.Drawing.Imaging.EncoderParameter(System.Drawing.Imaging.Encoder.Quality, quality ?? 85L);
+            canvas.Save(output, codec, ps);
+        }
+        else canvas.Save(output, System.Drawing.Imaging.ImageFormat.Jpeg);
+        return output;
     }
 
 
@@ -220,6 +276,24 @@ public static class FeishuMedia
         if (string.IsNullOrWhiteSpace(path) || !File.Exists(path) || budgetChars < 2000) return "";
         try
         {
+            // 原文件能装进正文就原样内嵌，不再先走 JPEG；小截图、透明 PNG 都保留原始像素。
+            var ext = Path.GetExtension(path).ToLowerInvariant();
+            var mime = ext switch
+            {
+                ".png" => "image/png",
+                ".jpg" or ".jpeg" => "image/jpeg",
+                ".gif" => "image/gif",
+                ".webp" => "image/webp",
+                _ => ""
+            };
+            var info = new FileInfo(path);
+            if (mime.Length > 0 && info.Length <= Math.Max(0, budgetChars - 64) * 3L / 4L)
+            {
+                var raw = File.ReadAllBytes(path);
+                var original = $"data:{mime};base64,{Convert.ToBase64String(raw)}";
+                if (original.Length <= budgetChars) return original;
+            }
+
             using var source = new System.Drawing.Bitmap(path);
             var scale = 1.0;
             for (var attempt = 0; attempt < 8; attempt++)

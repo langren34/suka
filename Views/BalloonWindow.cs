@@ -104,8 +104,12 @@ public sealed class BalloonWindow : Window
 
     public void ShowAtLastPosition()
     {
-        var wa = SystemParameters.WorkArea; // DIP
-        double x = wa.Right - Width - 28, y = wa.Bottom - Height - 180;
+        // 默认仍在主屏右下角；存档位置则按整个虚拟桌面校验，覆盖主屏左右、上方的副屏。
+        // 只用主屏 WorkArea 会把合法的副屏坐标误判为越界，重开面板后球就被拉回主屏。
+        var primary = SystemParameters.WorkArea; // DIP
+        var desktop = new Rect(SystemParameters.VirtualScreenLeft, SystemParameters.VirtualScreenTop,
+            SystemParameters.VirtualScreenWidth, SystemParameters.VirtualScreenHeight);
+        double x = primary.Right - Width - 28, y = primary.Bottom - Height - 180;
         try
         {
             if (File.Exists(PosPath))
@@ -113,9 +117,9 @@ public sealed class BalloonWindow : Window
                 var parts = File.ReadAllText(PosPath).Split(',');
                 x = double.Parse(parts[0]);
                 y = double.Parse(parts[1]);
-                // 防止拖到屏幕外后找不回
-                if (x < wa.Left - 20 || x > wa.Right - 20 || y < wa.Top - 20 || y > wa.Bottom - 20)
-                { x = wa.Right - Width - 28; y = wa.Bottom - Height - 180; }
+                // 真正拖到所有显示器之外才回主屏，副屏位置原样恢复
+                if (!PositionUsable(x, y, desktop))
+                { x = primary.Right - Width - 28; y = primary.Bottom - Height - 180; }
             }
         }
         catch { /* 位置文件损坏时用默认位置 */ }
@@ -123,6 +127,13 @@ public sealed class BalloonWindow : Window
         Top = y;
         Show();
     }
+
+    private static bool PositionUsable(double x, double y, Rect virtualDesktop) =>
+        x >= virtualDesktop.Left - 20 && x <= virtualDesktop.Right - 20 &&
+        y >= virtualDesktop.Top - 20 && y <= virtualDesktop.Bottom - 20;
+
+    internal static bool PositionUsableForTest(double x, double y, Rect virtualDesktop) =>
+        PositionUsable(x, y, virtualDesktop);
 
     private void OnDown(object sender, MouseButtonEventArgs e)
     {

@@ -1756,15 +1756,12 @@ public partial class SearchPanel : Window
     }
 
     /// <summary>
-    /// 「移动到分类」菜单：只列这张卡实际用到的层级。
-    /// 卡片只有一级就只出一级选项，有二级才带二级，有三级才带三级；每一层都可直接点击，不强制往下钻。
+    /// 「移动到分类」菜单：所有卡片都列出库内完整的三级分类。
+    /// 不再按当前卡片原有层级隐藏选项；每一层都可直接点击，不强制往下钻。
     /// </summary>
     private void BuildMoveMenu(Card card)
     {
         CardMenuMove.Items.Clear();
-
-        var depth = !string.IsNullOrWhiteSpace(card.Cat3) ? 3
-            : !string.IsNullOrWhiteSpace(card.Cat2) ? 2 : 1;
 
         var none = new MenuItem { Header = CurrentMark(card, "", "", "") + "未分类" };
         none.IsEnabled = !string.IsNullOrWhiteSpace(card.Cat1);
@@ -1787,14 +1784,12 @@ public partial class SearchPanel : Window
         {
             var c1 = g1.Key;
             AddItem(c1, "", "", c1, false);
-            if (depth < 2) continue;
 
             foreach (var g2 in g1.Where(c => !string.IsNullOrWhiteSpace(c.Cat2))
                          .GroupBy(c => c.Cat2).OrderBy(g => g.Key))
             {
                 var c2 = g2.Key;
                 AddItem(c1, c2, "", c2, true);
-                if (depth < 3) continue;
 
                 foreach (var g3 in g2.Where(c => !string.IsNullOrWhiteSpace(c.Cat3))
                              .GroupBy(c => c.Cat3).OrderBy(g => g.Key))

@@ -672,7 +672,8 @@ public static class FeishuCardJson
                 FontFamily = new FontFamily("Microsoft YaHei UI"),
                 FontSize = 13,
                 PagePadding = new Thickness(0),
-                LineHeight = 22
+                // 自动行高：固定 22 会挤压段内图片，窗口缩放时还可能造成异常重叠
+                LineHeight = double.NaN
             };
 
             var pi = 0;
