@@ -128,14 +128,14 @@ public partial class RichCardEditor : Window
         EditorBox.Focus();
     }
 
-    // ---------- 图片尺寸：单击出现右下角手柄，拖动手柄等比缩放；双击输入精确宽度 ----------
+    // ---------- 图片尺寸与查看：单击出现右下角手柄，拖拽等比缩放；双击打开独立图片窗口 ----------
     private void AttachImageResizeHandlers()
     {
         foreach (var img in ImagesInBlocks(EditorBox.Document.Blocks))
         {
             img.Focusable = true;
             img.Cursor = Cursors.Hand;
-            img.ToolTip ??= "单击选中，拖动右下角调整大小；双击输入精确宽度";
+            img.ToolTip ??= "单击选中，拖动右下角调整大小；双击打开大图";
             img.MouseLeftButtonDown -= Image_MouseLeftButtonDown;
             img.MouseLeftButtonDown += Image_MouseLeftButtonDown;
         }
@@ -144,13 +144,7 @@ public partial class RichCardEditor : Window
     private void Image_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
         if (sender is not Image img) return;
-        if (e.ClickCount >= 2)
-        {
-            var current = !double.IsNaN(img.Width) && img.Width > 0 ? img.Width : img.ActualWidth;
-            var text = InputDialog.Show(this, "调整图片大小", "图片宽度（保持原始比例，24–4096）", current.ToString("0"));
-            if (double.TryParse(text, out var width)) SetImageSize(img, width);
-            _resizeAdorner?.InvalidateVisual();
-        }
+        if (e.ClickCount >= 2) ImageViewerWindow.ShowFor(img);
         else SelectImage(img);
         e.Handled = true;
     }
@@ -203,6 +197,25 @@ public partial class RichCardEditor : Window
         SetImageSize(img, width);
         var ratioOk = Math.Abs(img.Height - width * source.Height / source.Width) < 0.01;
         return $"{(adornerReady && ratioOk && Math.Abs(img.Width - width) < 0.01 ? "PASS" : "FAIL")} 调图手柄={adornerReady} 宽={img.Width:0.##} 高={img.Height:0.##}";
+    }
+
+    /// <summary>发布产物自测：双击正文里的第一张图片，必须真正打开独立查看窗口。</summary>
+    internal string DemoDoubleClickFirstImage()
+    {
+        var img = ImagesInBlocks(EditorBox.Document.Blocks).FirstOrDefault();
+        if (img == null) return "FAIL 编辑器没有图片";
+        var args = new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left)
+        {
+            RoutedEvent = UIElement.MouseLeftButtonDownEvent,
+            Source = img
+        };
+        typeof(MouseButtonEventArgs).GetProperty(nameof(MouseButtonEventArgs.ClickCount))!.SetValue(args, 2);
+        Image_MouseLeftButtonDown(img, args);
+        var popup = Application.Current.Windows.OfType<ImageViewerWindow>()
+            .FirstOrDefault(w => ReferenceEquals(w.ViewSource, img.Source));
+        var ok = popup != null && popup.IsVisible && args.Handled;
+        popup?.Close();
+        return $"{(ok ? "PASS" : "FAIL")} 编辑器双击图片弹窗={ok}";
     }
 
     private static IEnumerable<Image> ImagesInBlocks(IEnumerable<Block> blocks)

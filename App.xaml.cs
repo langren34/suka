@@ -6247,6 +6247,80 @@ public partial class App : Application
             return;
         }
 
+        // 自测（v1.2.74）：编辑器与阅读界面的真实图片双击入口，且编辑器拖拽调图能力不回归。
+        if (e.Args.Contains("--image-popup-test"))
+        {
+            mw.Dispatcher.BeginInvoke(new Action(async () =>
+            {
+                var report = new System.Text.StringBuilder();
+                var failures = 0;
+                void Check(string name, bool ok, string detail = "")
+                {
+                    if (!ok) failures++;
+                    report.AppendLine($"{(ok ? "PASS" : "FAIL")} {name}{(detail.Length > 0 ? "：" + detail : "")}");
+                }
+                var dir = Path.Combine(Path.GetTempPath(), "ChatSnippet_ImagePopup_" + Guid.NewGuid().ToString("N"));
+                try
+                {
+                    Directory.CreateDirectory(dir);
+                    var pixels = new byte[80 * 40 * 3];
+                    new Random(1274).NextBytes(pixels);
+                    var source = System.Windows.Media.Imaging.BitmapSource.Create(80, 40, 96, 96,
+                        System.Windows.Media.PixelFormats.Bgr24, null, pixels, 80 * 3);
+                    source.Freeze();
+                    var imagePath = Path.Combine(dir, "popup.png");
+                    using (var stream = File.Create(imagePath))
+                    {
+                        var encoder = new System.Windows.Media.Imaging.PngBitmapEncoder();
+                        encoder.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(source));
+                        encoder.Save(stream);
+                    }
+
+                    var editorStore = new CardStore(Path.Combine(dir, "editor.db"), seedIfEmpty: false);
+                    var editor = new Views.RichCardEditor(editorStore, null);
+                    editor.Show();
+                    await Task.Delay(350);
+                    var resizeResult = editor.DemoInsertAndResizeImage(source, 320);
+                    Check("编辑器：双击改造后仍可拖拽等比调图", resizeResult.StartsWith("PASS", StringComparison.Ordinal), resizeResult);
+                    var editorPopup = editor.DemoDoubleClickFirstImage();
+                    Check("编辑器：双击图片打开独立窗口", editorPopup.StartsWith("PASS", StringComparison.Ordinal), editorPopup);
+                    editor.Close();
+
+                    var card = new Card
+                    {
+                        Title = "图片弹窗回归",
+                        Blocks = { new ContentBlock { Type = "img", Src = imagePath } },
+                        PlainText = "图片弹窗回归"
+                    };
+                    var reader = Views.ReadViewerWindow.ShowCard(mw, card,
+                        () => Task.FromResult(true), null, _ => { });
+                    await Task.Delay(350);
+                    var readPopup = Views.ReadViewerWindow.DemoDoubleClickFirstImage();
+                    Check("阅读界面：正文图片双击打开独立窗口", reader.IsVisible && readPopup.StartsWith("PASS", StringComparison.Ordinal), readPopup);
+                    Views.ReadViewerWindow.LastShown?.Close();
+
+                    var clip = new ClipItem { Kind = "image", AssetPath = imagePath, Text = "图片" };
+                    reader = Views.ReadViewerWindow.ShowClip(mw, clip,
+                        () => Task.FromResult(true), _ => { });
+                    await Task.Delay(350);
+                    var clipPopup = Views.ReadViewerWindow.DemoDoubleClickFirstImage();
+                    Check("阅读界面：剪贴板图片双击打开独立窗口", reader.IsVisible && clipPopup.StartsWith("PASS", StringComparison.Ordinal), clipPopup);
+                    Views.ReadViewerWindow.LastShown?.Close();
+
+                    report.AppendLine($"IMAGE-POPUP-{(failures == 0 ? "PASS" : "FAIL")} failures={failures}");
+                }
+                catch (Exception ex) { report.AppendLine("异常: " + ex); }
+                finally
+                {
+                    foreach (var popup in Current.Windows.OfType<Views.ImageViewerWindow>().ToList()) popup.Close();
+                    try { Directory.Delete(dir, true); } catch { }
+                    File.WriteAllText(Path.Combine(Directory.GetCurrentDirectory(), "image_popup_test.txt"), report.ToString());
+                    Current.Shutdown();
+                }
+            }), System.Windows.Threading.DispatcherPriority.Loaded);
+            return;
+        }
+
         // 自测（v1.2.73）：本轮四项修复的核心回归。全程临时库/临时图片，不访问真实正式表。
         if (e.Args.Contains("--fixes-1273-test"))
         {

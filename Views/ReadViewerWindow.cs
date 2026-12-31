@@ -171,6 +171,7 @@ public static class ReadViewerWindow
     {
         foreach (var img in DocumentImages(doc))
         {
+            PrepareImageForPopup(img);
             var original = OriginalImageSizes.GetValue(img, key =>
             {
                 var sourceWidth = key.Source?.Width ?? 0;
@@ -191,6 +192,21 @@ public static class ReadViewerWindow
         }
     }
 
+    private static void PrepareImageForPopup(Image img)
+    {
+        img.Cursor = Cursors.Hand;
+        img.ToolTip = "双击打开大图";
+        img.MouseLeftButtonDown -= Image_MouseLeftButtonDown;
+        img.MouseLeftButtonDown += Image_MouseLeftButtonDown;
+    }
+
+    private static void Image_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        if (sender is not Image img || e.ClickCount < 2) return;
+        ImageViewerWindow.ShowFor(img);
+        e.Handled = true;
+    }
+
     private static (double Width, double Height) FitImageSize(double originalWidth, double originalHeight, double limit)
     {
         if (originalWidth <= 0 || originalHeight <= 0 || limit <= 0) return (0, 0);
@@ -200,6 +216,45 @@ public static class ReadViewerWindow
 
     internal static (double Width, double Height) FitImageSizeForTest(double originalWidth, double originalHeight, double limit)
         => FitImageSize(originalWidth, originalHeight, limit);
+
+    /// <summary>发布产物自测：从最近一个阅读窗口找第一张图片并走真实双击处理。</summary>
+    internal static string DemoDoubleClickFirstImage()
+    {
+        if (LastShown == null) return "FAIL 没有阅读窗口";
+        Image? first = null;
+        FlowDocumentScrollViewer? documentViewer = null;
+        void Walk(DependencyObject node)
+        {
+            if (first != null) return;
+            if (node is FlowDocumentScrollViewer viewer) documentViewer ??= viewer;
+            if (node is Image img && img.Source != null)
+            {
+                first = img;
+                return;
+            }
+            for (var i = 0; i < VisualTreeHelper.GetChildrenCount(node); i++)
+            {
+                Walk(VisualTreeHelper.GetChild(node, i));
+                if (first != null) return;
+            }
+        }
+        Walk(LastShown);
+        // FlowDocument 的内容元素属于逻辑树，不一定出现在可视树里；回到真实 Document 查找。
+        first ??= documentViewer == null ? null : DocumentImages(documentViewer.Document).FirstOrDefault();
+        if (first == null) return "FAIL 阅读窗口没有图片";
+        var args = new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left)
+        {
+            RoutedEvent = UIElement.MouseLeftButtonDownEvent,
+            Source = first
+        };
+        typeof(MouseButtonEventArgs).GetProperty(nameof(MouseButtonEventArgs.ClickCount))!.SetValue(args, 2);
+        Image_MouseLeftButtonDown(first, args);
+        var popup = Application.Current.Windows.OfType<ImageViewerWindow>()
+            .FirstOrDefault(w => ReferenceEquals(w.ViewSource, first.Source));
+        var ok = popup != null && popup.IsVisible && args.Handled;
+        popup?.Close();
+        return $"{(ok ? "PASS" : "FAIL")} 阅读界面双击图片弹窗={ok}";
+    }
 
     private static IEnumerable<Image> DocumentImages(FlowDocument doc)
     {
@@ -281,13 +336,15 @@ public static class ReadViewerWindow
                 bmp.UriSource = new Uri(item.AssetPath, UriKind.Absolute);
                 bmp.EndInit();
                 bmp.Freeze();
-                grid.Children.Add(new Image
+                var image = new Image
                 {
                     Source = bmp,
                     Stretch = Stretch.Uniform,
                     StretchDirection = StretchDirection.DownOnly, // 小图不放大，避免糊
                     HorizontalAlignment = HorizontalAlignment.Center
-                });
+                };
+                PrepareImageForPopup(image);
+                grid.Children.Add(image);
             }
         }
         catch (Exception ex)
