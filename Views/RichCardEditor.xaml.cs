@@ -98,8 +98,14 @@ public partial class RichCardEditor : Window
         EditorBox.PreviewMouseDown += (_, e) =>
         {
             ClearPendingTypingFormat();
-            if (e.OriginalSource is not Image && _resizeAdorner?.IsMouseOver != true) RemoveImageResizeAdorner();
+            if (!IsResizeThumbSource(e.OriginalSource) &&
+                FindImageFromEventSource(e.OriginalSource) == null &&
+                _resizeAdorner?.IsMouseOver != true)
+                RemoveImageResizeAdorner();
         };
+        // RichTextBox 会在类处理阶段吞掉图片上的冒泡鼠标事件；用隧道事件并接收已处理事件，保证单击/双击可达。
+        EditorBox.AddHandler(UIElement.PreviewMouseLeftButtonDownEvent,
+            new MouseButtonEventHandler(Editor_PreviewMouseLeftButtonDown), true);
         // 输入法组字期间绝不能改文字属性：WPF 的组字装饰层会对不上，直接 Environment.FailFast
         // 整个进程闪退（事件日志：CompositionAdorner+AttributeRange.AddCompositionLines）。
         // 所以组字开始就挂起，等组字上屏（commit）之后再把格式补到最终文字上。
@@ -136,9 +142,67 @@ public partial class RichCardEditor : Window
             img.Focusable = true;
             img.Cursor = Cursors.Hand;
             img.ToolTip ??= "单击选中，拖动右下角调整大小；双击打开大图";
-            img.MouseLeftButtonDown -= Image_MouseLeftButtonDown;
-            img.MouseLeftButtonDown += Image_MouseLeftButtonDown;
         }
+    }
+
+    private void Editor_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        if (IsResizeThumbSource(e.OriginalSource) || IsResizeThumbSource(e.Source)) return;
+
+        var img = FindImageFromEventSource(e.OriginalSource)
+                  ?? FindImageFromEventSource(e.Source)
+                  ?? FindImageAtMousePoint(e);
+        if (img == null) return;
+
+        e.Handled = true;
+        EditorBox.Focus();
+        Image_MouseLeftButtonDown(img, e);
+    }
+
+    private static bool IsResizeThumbSource(object? source)
+    {
+        DependencyObject? current = source as DependencyObject;
+        while (current != null)
+        {
+            if (current is Thumb or ImageResizeAdorner) return true;
+            current = current is Visual or System.Windows.Media.Media3D.Visual3D
+                ? VisualTreeHelper.GetParent(current)
+                : LogicalTreeHelper.GetParent(current);
+        }
+        return false;
+    }
+
+    private static Image? FindImageFromEventSource(object? source)
+    {
+        DependencyObject? current = source as DependencyObject;
+        while (current != null)
+        {
+            if (current is Image image) return image;
+            current = current is Visual or System.Windows.Media.Media3D.Visual3D
+                ? VisualTreeHelper.GetParent(current)
+                : LogicalTreeHelper.GetParent(current);
+        }
+        return null;
+    }
+
+    private Image? FindImageAtMousePoint(MouseButtonEventArgs e)
+    {
+        var point = e.GetPosition(EditorBox);
+        foreach (var img in ImagesInBlocks(EditorBox.Document.Blocks))
+        {
+            if (img.ActualWidth <= 0 || img.ActualHeight <= 0) continue;
+            try
+            {
+                var bounds = img.TransformToVisual(EditorBox)
+                    .TransformBounds(new Rect(0, 0, img.ActualWidth, img.ActualHeight));
+                if (bounds.Contains(point)) return img;
+            }
+            catch (InvalidOperationException)
+            {
+                // 图片尚未完成布局时 TransformToVisual 不可用，跳过本次命中。
+            }
+        }
+        return null;
     }
 
     private void Image_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
@@ -186,34 +250,53 @@ public partial class RichCardEditor : Window
         return (img.Width, img.Height);
     }
 
-    /// <summary>发布产物自测：走真实插入、事件绑定、选框创建和尺寸写回路径。</summary>
-    internal string DemoInsertAndResizeImage(System.Windows.Media.ImageSource source, double width)
+    /// <summary>发布产物自测：按已保存卡片的 XamlPackage 结构加载块级图片，再用系统真实鼠标选中和拖拽缩放。</summary>
+    internal async Task<string> DemoInsertAndResizeImage(System.Windows.Media.ImageSource source, double width)
     {
-        var img = new Image { Source = source, Width = source.Width, Height = source.Height };
-        _ = new InlineUIContainer(img, EditorBox.CaretPosition);
-        AttachImageResizeHandlers();
-        SelectImage(img);
-        var adornerReady = _resizeAdorner != null;
+        var doc = new FlowDocument(new Section(new Paragraph(new Run("AA"))));
+        var section = (Section)doc.Blocks.FirstBlock!;
+        var img = new Image { Source = source, Stretch = Stretch.Uniform, StretchDirection = StretchDirection.Both };
         SetImageSize(img, width);
-        var ratioOk = Math.Abs(img.Height - width * source.Height / source.Width) < 0.01;
-        return $"{(adornerReady && ratioOk && Math.Abs(img.Width - width) < 0.01 ? "PASS" : "FAIL")} 调图手柄={adornerReady} 宽={img.Width:0.##} 高={img.Height:0.##}";
+        section.Blocks.Add(new BlockUIContainer(img));
+        section.Blocks.Add(new Paragraph(new Run("")));
+
+        var saved = RichTextConverter.Serialize(doc);
+        var loaded = RichTextConverter.Deserialize(saved) ?? new FlowDocument(new Paragraph(new Run("")));
+        EditorBox.Document = loaded;
+        EditorBox.Document.PagePadding = new Thickness(0);
+        AttachImageResizeHandlers();
+        EditorBox.UpdateLayout();
+        await Task.Delay(220);
+        EditorBox.UpdateLayout();
+
+        var target = ImagesInBlocks(EditorBox.Document.Blocks).FirstOrDefault();
+        if (target == null) return "FAIL 反序列化后没有找到图片";
+        await TestMouseInput.ClickCenterAsync(target);
+        var selected = _resizeAdorner != null;
+        var beforeWidth = target.Width;
+        var dragged = false;
+        if (_resizeAdorner?.ResizeThumbForTest is { } thumb)
+        {
+            await TestMouseInput.DragFromCenterAsync(thumb, 120, 80);
+            dragged = target.Width > beforeWidth + 40;
+        }
+
+        var ratioOk = Math.Abs(target.Height - target.Width * source.Height / source.Width) < 0.5;
+        var pass = selected && dragged && ratioOk;
+        return $"{(pass ? "PASS" : "FAIL")} 选中手柄={selected} 拖拽放大={dragged} " +
+               $"宽={beforeWidth:0.##}->{target.Width:0.##} 高={target.Height:0.##}";
     }
 
     /// <summary>发布产物自测：双击正文里的第一张图片，必须真正打开独立查看窗口。</summary>
-    internal string DemoDoubleClickFirstImage()
+    internal async Task<string> DemoDoubleClickFirstImageAsync()
     {
         var img = ImagesInBlocks(EditorBox.Document.Blocks).FirstOrDefault();
         if (img == null) return "FAIL 编辑器没有图片";
-        var args = new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left)
-        {
-            RoutedEvent = UIElement.MouseLeftButtonDownEvent,
-            Source = img
-        };
-        typeof(MouseButtonEventArgs).GetProperty(nameof(MouseButtonEventArgs.ClickCount))!.SetValue(args, 2);
-        Image_MouseLeftButtonDown(img, args);
+        await TestMouseInput.DoubleClickCenterAsync(img);
+        await Task.Delay(250);
         var popup = Application.Current.Windows.OfType<ImageViewerWindow>()
             .FirstOrDefault(w => ReferenceEquals(w.ViewSource, img.Source));
-        var ok = popup != null && popup.IsVisible && args.Handled;
+        var ok = popup != null && popup.IsVisible;
         popup?.Close();
         return $"{(ok ? "PASS" : "FAIL")} 编辑器双击图片弹窗={ok}";
     }
@@ -270,6 +353,8 @@ public partial class RichCardEditor : Window
     {
         private readonly Image _image;
         private readonly Thumb _thumb;
+
+        internal Thumb ResizeThumbForTest => _thumb;
 
         public ImageResizeAdorner(Image image) : base(image)
         {

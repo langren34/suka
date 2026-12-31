@@ -6280,9 +6280,9 @@ public partial class App : Application
                     var editor = new Views.RichCardEditor(editorStore, null);
                     editor.Show();
                     await Task.Delay(350);
-                    var resizeResult = editor.DemoInsertAndResizeImage(source, 320);
+                    var resizeResult = await editor.DemoInsertAndResizeImage(source, 320);
                     Check("编辑器：双击改造后仍可拖拽等比调图", resizeResult.StartsWith("PASS", StringComparison.Ordinal), resizeResult);
-                    var editorPopup = editor.DemoDoubleClickFirstImage();
+                    var editorPopup = await editor.DemoDoubleClickFirstImageAsync();
                     Check("编辑器：双击图片打开独立窗口", editorPopup.StartsWith("PASS", StringComparison.Ordinal), editorPopup);
                     editor.Close();
 
@@ -6295,7 +6295,7 @@ public partial class App : Application
                     var reader = Views.ReadViewerWindow.ShowCard(mw, card,
                         () => Task.FromResult(true), null, _ => { });
                     await Task.Delay(350);
-                    var readPopup = Views.ReadViewerWindow.DemoDoubleClickFirstImage();
+                    var readPopup = await Views.ReadViewerWindow.DemoDoubleClickFirstImageAsync();
                     Check("阅读界面：正文图片双击打开独立窗口", reader.IsVisible && readPopup.StartsWith("PASS", StringComparison.Ordinal), readPopup);
                     Views.ReadViewerWindow.LastShown?.Close();
 
@@ -6303,7 +6303,7 @@ public partial class App : Application
                     reader = Views.ReadViewerWindow.ShowClip(mw, clip,
                         () => Task.FromResult(true), _ => { });
                     await Task.Delay(350);
-                    var clipPopup = Views.ReadViewerWindow.DemoDoubleClickFirstImage();
+                    var clipPopup = await Views.ReadViewerWindow.DemoDoubleClickFirstImageAsync();
                     Check("阅读界面：剪贴板图片双击打开独立窗口", reader.IsVisible && clipPopup.StartsWith("PASS", StringComparison.Ordinal), clipPopup);
                     Views.ReadViewerWindow.LastShown?.Close();
 
@@ -6432,7 +6432,7 @@ public partial class App : Application
                     var editor = new Views.RichCardEditor(editorStore, null);
                     editor.Show();
                     await Task.Delay(350);
-                    var resizeResult = editor.DemoInsertAndResizeImage(source, 320);
+                    var resizeResult = await editor.DemoInsertAndResizeImage(source, 320);
                     Check("编辑器：真实插入后可显示手柄并等比调图", resizeResult.StartsWith("PASS", StringComparison.Ordinal), resizeResult);
                     editor.Close();
                     report.AppendLine($"FIXES-1273-{(failures == 0 ? "PASS" : "FAIL")} failures={failures}");

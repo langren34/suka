@@ -161,6 +161,8 @@ public static class ReadViewerWindow
             IsToolBarVisible = false,
             FontFamily = new FontFamily(FontName),
         };
+        viewer.AddHandler(UIElement.PreviewMouseLeftButtonDownEvent,
+            new MouseButtonEventHandler(DocViewer_PreviewMouseLeftButtonDown), true);
         // 宽高一起按比例调整，不能只设 MaxWidth 而保留旧 Height，否则会留下异常占位和段间距。
         FitImagesToWidth(doc, 596);
         viewer.SizeChanged += (_, e) => FitImagesToWidth(doc, Math.Max(120, e.NewSize.Width - 64));
@@ -196,8 +198,49 @@ public static class ReadViewerWindow
     {
         img.Cursor = Cursors.Hand;
         img.ToolTip = "双击打开大图";
-        img.MouseLeftButtonDown -= Image_MouseLeftButtonDown;
-        img.MouseLeftButtonDown += Image_MouseLeftButtonDown;
+    }
+
+    private static void DocViewer_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        var img = FindImageFromEventSource(e.OriginalSource)
+                  ?? FindImageFromEventSource(e.Source);
+        if (img == null && sender is FlowDocumentScrollViewer viewer)
+            img = FindImageAtMousePoint(viewer, e);
+        if (img == null) return;
+        Image_MouseLeftButtonDown(img, e);
+    }
+
+    private static Image? FindImageFromEventSource(object? source)
+    {
+        DependencyObject? current = source as DependencyObject;
+        while (current != null)
+        {
+            if (current is Image image) return image;
+            current = current is Visual or System.Windows.Media.Media3D.Visual3D
+                ? VisualTreeHelper.GetParent(current)
+                : LogicalTreeHelper.GetParent(current);
+        }
+        return null;
+    }
+
+    private static Image? FindImageAtMousePoint(FlowDocumentScrollViewer viewer, MouseButtonEventArgs e)
+    {
+        var point = e.GetPosition(viewer);
+        foreach (var img in DocumentImages(viewer.Document))
+        {
+            if (img.ActualWidth <= 0 || img.ActualHeight <= 0) continue;
+            try
+            {
+                var bounds = img.TransformToVisual(viewer)
+                    .TransformBounds(new Rect(0, 0, img.ActualWidth, img.ActualHeight));
+                if (bounds.Contains(point)) return img;
+            }
+            catch (InvalidOperationException)
+            {
+                // 图片尚未完成布局时坐标变换不可用，跳过本次命中。
+            }
+        }
+        return null;
     }
 
     private static void Image_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
@@ -217,8 +260,8 @@ public static class ReadViewerWindow
     internal static (double Width, double Height) FitImageSizeForTest(double originalWidth, double originalHeight, double limit)
         => FitImageSize(originalWidth, originalHeight, limit);
 
-    /// <summary>发布产物自测：从最近一个阅读窗口找第一张图片并走真实双击处理。</summary>
-    internal static string DemoDoubleClickFirstImage()
+    /// <summary>发布产物自测：从最近一个阅读窗口找第一张图片，用真实双击打开大图。</summary>
+    internal static async Task<string> DemoDoubleClickFirstImageAsync()
     {
         if (LastShown == null) return "FAIL 没有阅读窗口";
         Image? first = null;
@@ -242,16 +285,12 @@ public static class ReadViewerWindow
         // FlowDocument 的内容元素属于逻辑树，不一定出现在可视树里；回到真实 Document 查找。
         first ??= documentViewer == null ? null : DocumentImages(documentViewer.Document).FirstOrDefault();
         if (first == null) return "FAIL 阅读窗口没有图片";
-        var args = new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left)
-        {
-            RoutedEvent = UIElement.MouseLeftButtonDownEvent,
-            Source = first
-        };
-        typeof(MouseButtonEventArgs).GetProperty(nameof(MouseButtonEventArgs.ClickCount))!.SetValue(args, 2);
-        Image_MouseLeftButtonDown(first, args);
+
+        await TestMouseInput.DoubleClickCenterAsync(first);
+        await Task.Delay(250);
         var popup = Application.Current.Windows.OfType<ImageViewerWindow>()
             .FirstOrDefault(w => ReferenceEquals(w.ViewSource, first.Source));
-        var ok = popup != null && popup.IsVisible && args.Handled;
+        var ok = popup != null && popup.IsVisible;
         popup?.Close();
         return $"{(ok ? "PASS" : "FAIL")} 阅读界面双击图片弹窗={ok}";
     }
@@ -344,6 +383,12 @@ public static class ReadViewerWindow
                     HorizontalAlignment = HorizontalAlignment.Center
                 };
                 PrepareImageForPopup(image);
+                image.PreviewMouseLeftButtonDown += (_, e) =>
+                {
+                    if (e.ClickCount < 2) return;
+                    ImageViewerWindow.ShowFor(image);
+                    e.Handled = true;
+                };
                 grid.Children.Add(image);
             }
         }
