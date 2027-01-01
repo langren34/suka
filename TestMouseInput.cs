@@ -23,6 +23,12 @@ internal static class TestMouseInput
     [DllImport("user32.dll")]
     private static extern bool SetForegroundWindow(nint hWnd);
 
+    [DllImport("user32.dll")]
+    private static extern void keybd_event(byte virtualKey, byte scanCode, uint flags, nuint extraInfo);
+
+    [DllImport("user32.dll")]
+    private static extern nint GetForegroundWindow();
+
     public static async Task ClickCenterAsync(Visual target, int holdMs = 35, int afterMs = 140)
     {
         await MoveToCenterAsync(target);
@@ -39,9 +45,33 @@ internal static class TestMouseInput
         await ClickCenterAsync(target, 25, 180);
     }
 
-    public static async Task DragFromCenterAsync(Visual target, int deltaX, int deltaY, int steps = 12)
+    public static async Task ClickAtOffsetAsync(Visual target, double offsetX, double offsetY)
     {
-        var start = CenterScreen(target);
+        var point = target.PointToScreen(new Point(offsetX, offsetY));
+        await BringWindowToFrontAsync(target);
+        SetCursorPos((int)point.X, (int)point.Y);
+        await Task.Delay(40);
+        mouse_event(MouseEventLeftDown, 0, 0, 0, 0);
+        await Task.Delay(35);
+        mouse_event(MouseEventLeftUp, 0, 0, 0, 0);
+        await Task.Delay(180);
+    }
+
+    public static Task DragFromCenterAsync(Visual target, int deltaX, int deltaY, int steps = 12)
+    {
+        return DragFromScreenPointAsync(target, CenterScreen(target), deltaX, deltaY, steps);
+    }
+
+    public static Task DragFromOffsetAsync(Visual target, double offsetX, double offsetY,
+        int deltaX, int deltaY, int steps = 12)
+    {
+        return DragFromScreenPointAsync(target, target.PointToScreen(new Point(offsetX, offsetY)),
+            deltaX, deltaY, steps);
+    }
+
+    private static async Task DragFromScreenPointAsync(Visual target, Point start,
+        int deltaX, int deltaY, int steps)
+    {
         await BringWindowToFrontAsync(target);
         SetCursorPos((int)start.X, (int)start.Y);
         await Task.Delay(60);
@@ -58,6 +88,32 @@ internal static class TestMouseInput
         await Task.Delay(60);
         mouse_event(MouseEventLeftUp, 0, 0, 0, 0);
         await Task.Delay(180);
+    }
+
+    public static async Task PressCtrlVAsync(Visual target)
+    {
+        await BringWindowToFrontAsync(target);
+        keybd_event(0x11, 0, 0, 0);
+        keybd_event(0x56, 0, 0, 0);
+        await Task.Delay(35);
+        keybd_event(0x56, 0, 0x0002, 0);
+        keybd_event(0x11, 0, 0x0002, 0);
+        await Task.Delay(250);
+    }
+
+    public static async Task TypeXAsync(Visual target)
+    {
+        await BringWindowToFrontAsync(target);
+        keybd_event(0x58, 0, 0, 0);
+        await Task.Delay(35);
+        keybd_event(0x58, 0, 0x0002, 0);
+        await Task.Delay(180);
+    }
+
+    public static bool IsForegroundWindow(Window window)
+    {
+        var handle = new System.Windows.Interop.WindowInteropHelper(window).Handle;
+        return handle != 0 && GetForegroundWindow() == handle;
     }
 
     private static async Task MoveToCenterAsync(Visual target)

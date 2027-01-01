@@ -290,9 +290,11 @@ public static class ReadViewerWindow
         await Task.Delay(250);
         var popup = Application.Current.Windows.OfType<ImageViewerWindow>()
             .FirstOrDefault(w => ReferenceEquals(w.ViewSource, first.Source));
-        var ok = popup != null && popup.IsVisible;
+        var foreground = popup != null && TestMouseInput.IsForegroundWindow(popup);
+        var ok = popup != null && popup.IsVisible && popup.IsActive && foreground;
+        var detail = $"可见={popup?.IsVisible} 激活={popup?.IsActive} 前台={foreground}";
         popup?.Close();
-        return $"{(ok ? "PASS" : "FAIL")} 阅读界面双击图片弹窗={ok}";
+        return $"{(ok ? "PASS" : "FAIL")} 阅读界面双击图片弹窗 {detail}";
     }
 
     private static IEnumerable<Image> DocumentImages(FlowDocument doc)

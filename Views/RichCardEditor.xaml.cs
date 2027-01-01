@@ -122,6 +122,12 @@ public partial class RichCardEditor : Window
         EditorBox.TextChanged += OnEditorTextChanged;
         // 粘贴或插入的新图片也补上选中、拖拽调宽与双击精确输入能力
         EditorBox.TextChanged += (_, _) => AttachImageResizeHandlers();
+        // 原生纯图片粘贴会生成独立 BlockUIContainer，无法在图片右侧提供行内光标。
+        // 在命令隧道阶段接管“仅图片”的剪贴板，改为 InlineUIContainer；图文混合粘贴仍走原生逻辑。
+        CommandManager.AddPreviewExecutedHandler(EditorBox, (_, e) =>
+        {
+            if (e.Command == ApplicationCommands.Paste && TryPasteClipboardImageInline()) e.Handled = true;
+        });
         // Ctrl+B / Ctrl+I / Ctrl+U 同样走自实现切换，绕开原生命令无法取消的问题
         EditorBox.PreviewKeyDown += (_, e) =>
         {
@@ -208,9 +214,16 @@ public partial class RichCardEditor : Window
     private void Image_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
         if (sender is not Image img) return;
+        CollapseEditorSelection();
         if (e.ClickCount >= 2) ImageViewerWindow.ShowFor(img);
         else SelectImage(img);
         e.Handled = true;
+    }
+
+    private void CollapseEditorSelection()
+    {
+        var selection = EditorBox.Selection;
+        if (!selection.IsEmpty) selection.Select(selection.End, selection.End);
     }
 
     private void SelectImage(Image img)
@@ -220,7 +233,7 @@ public partial class RichCardEditor : Window
         var layer = AdornerLayer.GetAdornerLayer(img) ?? AdornerLayer.GetAdornerLayer(EditorBox);
         if (layer == null) return;
         _resizingImage = img;
-        _resizeAdorner = new ImageResizeAdorner(img);
+        _resizeAdorner = new ImageResizeAdorner(img, EditorBox);
         layer.Add(_resizeAdorner);
     }
 
@@ -277,14 +290,73 @@ public partial class RichCardEditor : Window
         var dragged = false;
         if (_resizeAdorner?.ResizeThumbForTest is { } thumb)
         {
-            await TestMouseInput.DragFromCenterAsync(thumb, 120, 80);
+            // 从扩大命中区的边缘按下，覆盖真实手工拖拽，而不是只点手柄正中心。
+            await TestMouseInput.DragFromOffsetAsync(thumb,
+                Math.Max(1, thumb.ActualWidth - 3), thumb.ActualHeight / 2, 120, 80);
             dragged = target.Width > beforeWidth + 40;
         }
 
         var ratioOk = Math.Abs(target.Height - target.Width * source.Height / source.Width) < 0.5;
-        var pass = selected && dragged && ratioOk;
-        return $"{(pass ? "PASS" : "FAIL")} 选中手柄={selected} 拖拽放大={dragged} " +
-               $"宽={beforeWidth:0.##}->{target.Width:0.##} 高={target.Height:0.##}";
+        var selectionClear = EditorBox.Selection.IsEmpty;
+        var pass = selected && dragged && ratioOk && selectionClear;
+        return $"{(pass ? "PASS" : "FAIL")} 选中手柄={selected} 边缘拖拽放大={dragged} " +
+               $"无文本选区={selectionClear} 宽={beforeWidth:0.##}->{target.Width:0.##} 高={target.Height:0.##}";
+    }
+
+    /// <summary>发布产物自测：真实 Ctrl+V 粘贴图片，随后输入 X，字符必须紧邻图片而不是跑到别处。</summary>
+    internal async Task<string> DemoPasteImageCaretAsync(BitmapSource source)
+    {
+        var oldClipboard = Clipboard.GetDataObject();
+        try
+        {
+            var paragraph = new Paragraph(new Run(""));
+            EditorBox.Document = new FlowDocument(paragraph);
+            EditorBox.CaretPosition = paragraph.ContentStart;
+            EditorBox.Selection.Select(paragraph.ContentStart, paragraph.ContentStart);
+            EditorBox.Focus();
+            using var bmpStream = new MemoryStream();
+            var bmpEncoder = new BmpBitmapEncoder();
+            bmpEncoder.Frames.Add(BitmapFrame.Create(source));
+            bmpEncoder.Save(bmpStream);
+            using var pngStream = new MemoryStream();
+            var pngEncoder = new PngBitmapEncoder();
+            pngEncoder.Frames.Add(BitmapFrame.Create(source));
+            pngEncoder.Save(pngStream);
+            Win32Clipboard.SetItems(new[]
+            {
+                (Win32Clipboard.CF_DIB, bmpStream.ToArray()[14..]),
+                (Win32Clipboard.Register("PNG"), pngStream.ToArray())
+            });
+            EditorBox.Focus();
+            Keyboard.Focus(EditorBox);
+            await TestMouseInput.PressCtrlVAsync(EditorBox);
+
+            var image = ImagesInBlocks(EditorBox.Document.Blocks).FirstOrDefault();
+            var inline = image?.Parent as InlineUIContainer;
+            if (image == null || inline == null)
+                return $"FAIL 纯图片粘贴应为行内图 父级={image?.Parent?.GetType().Name ?? "无"}";
+
+            EditorBox.UpdateLayout();
+            await Task.Delay(120);
+            // 用户场景：点击图片右侧、同一垂直位置的空白，光标应落在图片末尾。
+            await TestMouseInput.ClickAtOffsetAsync(image, image.ActualWidth + 48, image.ActualHeight / 2);
+            var caret = EditorBox.CaretPosition;
+            var caretAfterImage = caret.CompareTo(inline.ElementEnd) == 0;
+            await TestMouseInput.TypeXAsync(EditorBox);
+            var afterImage = new TextRange(inline.ElementEnd, inline.ElementStart.Paragraph!.ContentEnd).Text;
+            var typedBesideImage = afterImage.StartsWith("x", StringComparison.OrdinalIgnoreCase);
+            var pass = caretAfterImage && typedBesideImage;
+            return $"{(pass ? "PASS" : "FAIL")} 结构=行内图 右侧空白光标={caretAfterImage} " +
+                   $"输入紧邻图片={typedBesideImage} 图片后文本={afterImage.Replace("\r", "\\r").Replace("\n", "\\n")}";
+        }
+        finally
+        {
+            if (oldClipboard != null)
+            {
+                try { Clipboard.SetDataObject(oldClipboard, true); }
+                catch (Exception ex) { App.Log("自测恢复剪贴板失败: " + ex.Message); }
+            }
+        }
     }
 
     /// <summary>发布产物自测：双击正文里的第一张图片，必须真正打开独立查看窗口。</summary>
@@ -296,9 +368,11 @@ public partial class RichCardEditor : Window
         await Task.Delay(250);
         var popup = Application.Current.Windows.OfType<ImageViewerWindow>()
             .FirstOrDefault(w => ReferenceEquals(w.ViewSource, img.Source));
-        var ok = popup != null && popup.IsVisible;
+        var foreground = popup != null && TestMouseInput.IsForegroundWindow(popup);
+        var ok = popup != null && popup.IsVisible && popup.IsActive && foreground;
+        var detail = $"可见={popup?.IsVisible} 激活={popup?.IsActive} 前台={foreground}";
         popup?.Close();
-        return $"{(ok ? "PASS" : "FAIL")} 编辑器双击图片弹窗={ok}";
+        return $"{(ok ? "PASS" : "FAIL")} 编辑器双击图片弹窗 {detail}";
     }
 
     private static IEnumerable<Image> ImagesInBlocks(IEnumerable<Block> blocks)
@@ -352,53 +426,111 @@ public partial class RichCardEditor : Window
     private sealed class ImageResizeAdorner : Adorner
     {
         private readonly Image _image;
-        private readonly Thumb _thumb;
+        private readonly RichTextBox _editor;
+        private readonly Grid _grip;
+        private Window? _dragWindow;
+        private System.Windows.Point _dragStart;
+        private double _dragStartWidth;
+        private double _dragStartHeight;
+        private bool _dragging;
 
-        internal Thumb ResizeThumbForTest => _thumb;
+        internal FrameworkElement ResizeThumbForTest => _grip;
 
-        public ImageResizeAdorner(Image image) : base(image)
+        public ImageResizeAdorner(Image image, RichTextBox editor) : base(image)
         {
             _image = image;
-            _thumb = new Thumb
+            _editor = editor;
+            _grip = new Grid
             {
-                Width = 12,
-                Height = 12,
+                Width = 24,
+                Height = 24,
+                Background = Brushes.Transparent,
                 Cursor = Cursors.SizeNWSE,
+                Focusable = false
+            };
+            _grip.Children.Add(new Border
+            {
+                Width = 14,
+                Height = 14,
                 Background = Brushes.White,
                 BorderBrush = new SolidColorBrush(Color.FromRgb(124, 77, 255)),
-                BorderThickness = new Thickness(2)
-            };
-            _thumb.DragDelta += (_, e) =>
-            {
-                var current = !double.IsNaN(_image.Width) && _image.Width > 0 ? _image.Width : _image.ActualWidth;
-                SetImageSize(_image, current + e.HorizontalChange);
-                InvalidateVisual();
-                e.Handled = true;
-            };
-            AddVisualChild(_thumb);
-            AddLogicalChild(_thumb);
+                BorderThickness = new Thickness(2),
+                CornerRadius = new CornerRadius(2),
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+                IsHitTestVisible = false
+            });
+            _grip.MouseLeftButtonDown += OnDragStart;
+            _grip.MouseMove += OnDragMove;
+            _grip.MouseLeftButtonUp += (_, e) => { EndDrag(); e.Handled = true; };
+            _grip.LostMouseCapture += (_, _) => { _dragging = false; _dragWindow = null; };
+            _grip.Unloaded += (_, _) => EndDrag();
+            AddVisualChild(_grip);
+            AddLogicalChild(_grip);
+        }
+
+        private void OnDragStart(object sender, MouseButtonEventArgs e)
+        {
+            var window = Window.GetWindow(_image);
+            if (window == null) return;
+
+            // 清除 RichTextBox 原生选区，避免蓝色选区与图片缩放同时进行。
+            if (!_editor.Selection.IsEmpty)
+                _editor.Selection.Select(_editor.Selection.End, _editor.Selection.End);
+
+            _dragWindow = window;
+            _dragStart = e.GetPosition(window);
+            _dragStartWidth = !double.IsNaN(_image.Width) && _image.Width > 0 ? _image.Width : _image.ActualWidth;
+            _dragStartHeight = !double.IsNaN(_image.Height) && _image.Height > 0 ? _image.Height : _image.ActualHeight;
+            _dragging = _grip.CaptureMouse();
+            e.Handled = true;
+        }
+
+        private void OnDragMove(object sender, MouseEventArgs e)
+        {
+            if (!_dragging || _dragWindow == null) return;
+            var point = e.GetPosition(_dragWindow);
+            var dx = point.X - _dragStart.X;
+            var dy = point.Y - _dragStart.Y;
+            var widthFromX = _dragStartWidth + dx;
+            var widthFromY = _dragStartHeight > 0
+                ? (_dragStartHeight + dy) * _dragStartWidth / _dragStartHeight
+                : widthFromX;
+            // 横向或纵向拖动都可调图，采用变化更明显的轴，始终等比。
+            var width = Math.Abs(widthFromX - _dragStartWidth) >= Math.Abs(widthFromY - _dragStartWidth)
+                ? widthFromX : widthFromY;
+            SetImageSize(_image, width);
+            InvalidateArrange();
+            e.Handled = true;
+        }
+
+        private void EndDrag()
+        {
+            _dragging = false;
+            _dragWindow = null;
+            if (_grip.IsMouseCaptured) _grip.ReleaseMouseCapture();
         }
 
         protected override int VisualChildrenCount => 1;
-        protected override Visual GetVisualChild(int index) => _thumb;
+        protected override Visual GetVisualChild(int index) => _grip;
 
         protected override Size MeasureOverride(Size constraint)
         {
-            _thumb.Measure(constraint);
+            _grip.Measure(constraint);
             return base.MeasureOverride(constraint);
         }
 
         protected override Size ArrangeOverride(Size finalSize)
         {
-            _thumb.Arrange(new Rect(Math.Max(0, finalSize.Width - 8), Math.Max(0, finalSize.Height - 8), 12, 12));
+            _grip.Arrange(new Rect(Math.Max(0, finalSize.Width - 12), Math.Max(0, finalSize.Height - 12), 24, 24));
             return finalSize;
         }
 
         protected override void OnRender(DrawingContext drawingContext)
         {
             var accent = new SolidColorBrush(Color.FromRgb(124, 77, 255));
-            drawingContext.DrawRectangle(null, new Pen(accent, 1.5),
-                new Rect(0.75, 0.75, Math.Max(0, ActualWidth - 1.5), Math.Max(0, ActualHeight - 1.5)));
+            drawingContext.DrawRectangle(null, new Pen(accent, 2),
+                new Rect(1, 1, Math.Max(0, ActualWidth - 2), Math.Max(0, ActualHeight - 2)));
         }
     }
 
@@ -894,6 +1026,39 @@ public partial class RichCardEditor : Window
         Background = source.Background,
         TextDecorations = source.TextDecorations
     };
+
+    private bool TryPasteClipboardImageInline()
+    {
+        try
+        {
+            if (!Clipboard.ContainsImage()) return false;
+            var data = Clipboard.GetDataObject();
+            if (data == null || Clipboard.ContainsText() || Clipboard.ContainsFileDropList()
+                || data.GetDataPresent(DataFormats.Rtf) || data.GetDataPresent(DataFormats.Html)
+                || data.GetDataPresent(DataFormats.Xaml) || data.GetDataPresent(DataFormats.XamlPackage))
+                return false; // 保留 Word、网页和卡片自身的图文混排粘贴。
+
+            var source = Clipboard.GetImage();
+            if (source == null) return false;
+            if (!EditorBox.Selection.IsEmpty) EditorBox.Selection.Text = "";
+            var image = new Image
+            {
+                Source = source,
+                Stretch = Stretch.Uniform,
+                StretchDirection = StretchDirection.Both
+            };
+            var container = new InlineUIContainer(image, EditorBox.CaretPosition);
+            MoveCaretAfter(container);
+            AttachImageResizeHandlers();
+            EditorBox.Focus();
+            return true;
+        }
+        catch (Exception ex)
+        {
+            App.Log("行内图片粘贴失败，回退原生粘贴: " + ex.Message);
+            return false;
+        }
+    }
 
     private void MoveCaretAfter(Inline inline)
     {

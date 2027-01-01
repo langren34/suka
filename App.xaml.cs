@@ -6282,6 +6282,8 @@ public partial class App : Application
                     await Task.Delay(350);
                     var resizeResult = await editor.DemoInsertAndResizeImage(source, 320);
                     Check("编辑器：双击改造后仍可拖拽等比调图", resizeResult.StartsWith("PASS", StringComparison.Ordinal), resizeResult);
+                    var pasteCaret = await editor.DemoPasteImageCaretAsync(source);
+                    Check("编辑器：粘贴图片后光标紧邻图片", pasteCaret.StartsWith("PASS", StringComparison.Ordinal), pasteCaret);
                     var editorPopup = await editor.DemoDoubleClickFirstImageAsync();
                     Check("编辑器：双击图片打开独立窗口", editorPopup.StartsWith("PASS", StringComparison.Ordinal), editorPopup);
                     editor.Close();

@@ -119,21 +119,32 @@ public sealed class ImageViewerWindow : Window
     public static ImageViewerWindow? ShowFor(Image? image)
     {
         if (image?.Source == null || image.Source.Width <= 0 || image.Source.Height <= 0) return null;
+        var owner = Window.GetWindow(image);
         var existing = Application.Current.Windows.OfType<ImageViewerWindow>()
             .FirstOrDefault(w => ReferenceEquals(w.ViewSource, image.Source));
         if (existing != null)
         {
+            if (existing.WindowState == WindowState.Minimized) existing.WindowState = WindowState.Normal;
+            // 编辑器是置顶窗口时，查看器也必须置顶，否则可能创建成功却被编辑器遮住。
+            if (existing.Owner?.Topmost == true || owner?.Topmost == true) existing.Topmost = true;
+            existing.Show();
             existing.Activate();
+            existing.Focus();
             LastShownForTest = existing;
             return existing;
         }
 
         var viewer = new ImageViewerWindow(image.Source);
-        var owner = Window.GetWindow(image);
-        if (owner != null && !ReferenceEquals(owner, viewer)) viewer.Owner = owner;
+        if (owner != null && !ReferenceEquals(owner, viewer))
+        {
+            viewer.Owner = owner;
+            viewer.WindowStartupLocation = WindowStartupLocation.CenterOwner;
+            viewer.Topmost = owner.Topmost;
+        }
         LastShownForTest = viewer;
         viewer.Show();
         viewer.Activate();
+        viewer.Focus();
         return viewer;
     }
 
